@@ -1,3 +1,10 @@
+## 0.1.1
+
+- 新增 **IDE 内置远程与提交预览弹框**（`remote-preview`）：点击「在远程仓库打开此 Commit / 打开当前行」默认在 OpenIDEA 内部展开预览卡片，支持多远端平台切换、代码上下文高亮、一键复制/跳转浏览器、查看变更文件双栏 Diff，并在点击 `#数字` Issue 时通过可选 `net:ask` 权限内嵌拉取公开 Issue 详情（可在设置页切回直接跳转浏览器）。
+- 新增内置 **GitCode（gitcode.com）** 支持，并自动识别及归一化 GitID 等工具生成的 SSH Host 别名（`gitid-github-*`、`gitid-gitee-*`、`gitid-gitcode-*` 等），彻底解决「在远程仓库打开无反应」问题。
+- 修复文件编辑改动后 `settled=false/true` 短路导致底部 Blame 状态栏菜单卡死只剩上半区的 Bug；未提交修改行保留 Diff 与远程打开快捷项；修复状态栏触发命令失焦静默问题。
+- 悬停 Markdown 详情卡片自动为 GitHub/Gitee/GitCode/GitLab 等仓库生成 `#123` 可点击 Issue 链接（无需先手动填写 `issueRules`）。
+
 ## 0.1.0
 
 - 首发 **OiGitToolBox**（兼容 OpenIDEA `v0.1.55+`，插件 API `^1.18`）。
