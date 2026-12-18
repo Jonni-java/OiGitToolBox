@@ -22,15 +22,25 @@ const UNCOMMITTED_HASH_PREFIX: &str = "00000000";
 #[derive(Clone, Debug)]
 struct CachedFileBlame {
     epoch: u64,
-    lines: Vec<BlameLine>,
+    by_line: HashMap<u32, BlameLine>,
+    commits: HashMap<String, CommitInfo>,
 }
 
-/// 文件级 Blame 内存缓存（带容量上限以防止长会话内存持续增长）。
+/// 编辑器 Blame 刷新结果，用于区分“实际更新”与“缓存未命中/同行短路跳过”。
+#[derive(Clone, Debug)]
+pub enum BlameUpdate {
+    Updated(Option<BlameLine>),
+    Unchanged,
+}
+
+/// 文件级 Blame、Commit 详情与远程仓库元信息的三级内存缓存。
 #[derive(Default)]
 pub struct BlameCache {
     epoch: u64,
     order: VecDeque<String>,
     entries: HashMap<String, CachedFileBlame>,
+    remote_by_project: HashMap<String, (u64, Option<RemoteRepo>)>,
+    last_rendered: Option<(String, u32, u64, u64)>,
     pub runtime_inline_hidden: bool,
     pub last_caret_line_by_file: HashMap<String, u32>,
 }
@@ -38,31 +48,81 @@ pub struct BlameCache {
 impl BlameCache {
     pub fn invalidate_all(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.last_rendered = None;
     }
 
     pub fn invalidate_file(&mut self, path: &str) {
         self.entries.remove(path);
+        if self
+            .last_rendered
+            .as_ref()
+            .is_some_and(|(p, _, _, _)| p == path)
+        {
+            self.last_rendered = None;
+        }
     }
 
-    pub fn get_cached(&self, path: &str) -> Option<&[BlameLine]> {
+    pub fn clear_rendered_state(&mut self) {
+        self.last_rendered = None;
+    }
+
+    pub fn is_file_cached(&self, path: &str) -> bool {
+        self.entries
+            .get(path)
+            .is_some_and(|e| e.epoch == self.epoch)
+    }
+
+    pub fn get_cached_line(&self, path: &str, line0: u32) -> Option<&BlameLine> {
         let entry = self.entries.get(path)?;
         if entry.epoch == self.epoch {
-            Some(&entry.lines)
+            entry.by_line.get(&line0)
         } else {
             None
         }
     }
 
-    pub fn get_or_fetch(&mut self, project: &Project, path: &str) -> Result<Vec<BlameLine>, Error> {
-        if let Some(lines) = self.get_cached(path) {
-            return Ok(lines.to_vec());
+    fn get_cached_entry(&self, path: &str) -> Option<&CachedFileBlame> {
+        let entry = self.entries.get(path)?;
+        if entry.epoch == self.epoch {
+            Some(entry)
+        } else {
+            None
+        }
+    }
+
+    pub fn get_or_fetch_line(
+        &mut self,
+        project: &Project,
+        path: &str,
+        line0: u32,
+    ) -> Result<Option<BlameLine>, Error> {
+        if let Some(line) = self.get_cached_line(path, line0) {
+            return Ok(Some(line.clone()));
+        }
+        self.ensure_file_cached(project, path)?;
+        Ok(self.get_cached_line(path, line0).cloned())
+    }
+
+    fn ensure_file_cached(&mut self, project: &Project, path: &str) -> Result<(), Error> {
+        if self.is_file_cached(path) {
+            return Ok(());
         }
         let lines = project.vcs_blame(path)?;
-        self.insert(path.to_string(), lines.clone());
-        Ok(lines)
+        let commits_vec = project.vcs_log(Some(path), 64).unwrap_or_default();
+        self.insert_with_commits(path.to_string(), lines, commits_vec);
+        Ok(())
     }
 
     pub fn insert(&mut self, path: String, lines: Vec<BlameLine>) {
+        self.insert_with_commits(path, lines, Vec::new());
+    }
+
+    fn insert_with_commits(
+        &mut self,
+        path: String,
+        lines: Vec<BlameLine>,
+        commits_vec: Vec<CommitInfo>,
+    ) {
         if !self.entries.contains_key(&path) {
             while self.order.len() >= MAX_CACHED_FILES {
                 if let Some(oldest) = self.order.pop_front() {
@@ -71,7 +131,36 @@ impl BlameCache {
             }
             self.order.push_back(path.clone());
         }
-        self.entries.insert(path, CachedFileBlame { epoch: self.epoch, lines });
+        let by_line = lines.into_iter().map(|b| (b.line, b)).collect();
+        let commits = commits_vec.into_iter().map(|c| (c.id.clone(), c)).collect();
+        self.entries.insert(
+            path,
+            CachedFileBlame {
+                epoch: self.epoch,
+                by_line,
+                commits,
+            },
+        );
+    }
+
+    fn get_or_fetch_remote(
+        &mut self,
+        project: &Project,
+        cfg: &Config,
+    ) -> Option<RemoteRepo> {
+        let key = project.root().unwrap_or_default();
+        if let Some((ep, cached)) = self.remote_by_project.get(&key)
+            && *ep == self.epoch
+        {
+            return cached.clone();
+        }
+        let remote = project
+            .vcs_remotes()
+            .ok()
+            .and_then(|r| resolve_primary_remote(&r, &cfg.custom_hosting_mappings));
+        self.remote_by_project
+            .insert(key, (self.epoch, remote.clone()));
+        remote
     }
 }
 
@@ -201,61 +290,82 @@ pub fn build_markdown_hover(
     md
 }
 
-/// 刷新指定文件当前光标行的 Inline Blame 装饰，并返回该行对应的 BlameLine（用于同步状态栏）。
+/// 刷新指定文件当前光标行的 Inline Blame 装饰，并返回刷新状态。
+///
+/// - `allow_fetch`: 缓存未命中时是否允许触发 `vcs_blame` / `vcs_log` 等 I/O（光标停稳或切换文件时为 `true`，快速移动中为 `false`）。
+/// - 当文件已缓存时，无论 `allow_fetch` 为何值都会 O(1) 瞬时渲染，无任何 Git I/O。
 pub fn update_editor_blame(
     cache: &mut BlameCache,
     project: &Project,
     path: &str,
     text: &str,
+    doc_version: u64,
     line0: u32,
+    allow_fetch: bool,
     cfg: &Config,
     zh: bool,
-) -> Option<BlameLine> {
+) -> BlameUpdate {
     cache.last_caret_line_by_file.insert(path.to_string(), line0);
+
+    let render_key = (path.to_string(), line0, doc_version, cache.epoch);
+    if cache.last_rendered.as_ref() == Some(&render_key) {
+        return BlameUpdate::Unchanged;
+    }
 
     if !cfg.enabled || !cfg.inline_blame_enabled || cache.runtime_inline_hidden {
         let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        return fetch_line_blame_quiet(cache, project, path, line0);
+        cache.last_rendered = Some(render_key);
+        let quiet = if allow_fetch || cache.is_file_cached(path) {
+            fetch_line_blame_quiet(cache, project, path, line0)
+        } else {
+            None
+        };
+        return BlameUpdate::Updated(quiet);
     }
 
-    let line_count = text.lines().count().max(1);
-    if line_count > cfg.inline_blame_max_lines {
+    if exceeds_max_lines(text, cfg.inline_blame_max_lines) {
         let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        return None;
+        cache.last_rendered = Some(render_key);
+        return BlameUpdate::Updated(None);
     }
 
-    let current_line_text = text.lines().nth(line0 as usize).unwrap_or("");
+    if !cache.is_file_cached(path) {
+        if !allow_fetch {
+            return BlameUpdate::Unchanged;
+        }
+        if cache.ensure_file_cached(project, path).is_err() {
+            let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
+            cache.last_rendered = Some(render_key);
+            return BlameUpdate::Updated(None);
+        }
+    }
+
+    let current_line_text = nth_line_fast(text, line0);
+    let blame_opt = cache.get_cached_line(path, line0).cloned();
+
     if cfg.inline_blame_hide_on_blank_line && current_line_text.trim().is_empty() {
         let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        return fetch_line_blame_quiet(cache, project, path, line0);
+        cache.last_rendered = Some(render_key);
+        return BlameUpdate::Updated(blame_opt);
     }
 
-    let lines = match cache.get_or_fetch(project, path) {
-        Ok(l) => l,
-        Err(_) => {
-            let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-            return None;
-        }
-    };
-    let Some(blame) = lines.iter().find(|b| b.line == line0).cloned() else {
+    let Some(blame) = blame_opt else {
         let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        return None;
+        cache.last_rendered = Some(render_key);
+        return BlameUpdate::Updated(None);
     };
 
     let now = now_unix_secs();
     let after_label = format_inline_label(&blame, cfg, now, zh);
     let commit_detail = if !is_uncommitted(&blame.commit) {
-        project
-            .vcs_log(Some(path), 32)
-            .ok()
-            .and_then(|list| list.into_iter().find(|c| c.id == blame.commit))
+        cache
+            .get_cached_entry(path)
+            .and_then(|e| e.commits.get(&blame.commit))
+            .cloned()
     } else {
         None
     };
-    let remote = project
-        .vcs_remotes()
-        .ok()
-        .and_then(|r| resolve_primary_remote(&r, &cfg.custom_hosting_mappings));
+    let remote = cache.get_or_fetch_remote(project, cfg);
     let md_hover = build_markdown_hover(
         &blame,
         commit_detail.as_ref(),
@@ -289,7 +399,53 @@ pub fn update_editor_blame(
         colors,
     };
     let _ = host::set_styled_decorations(path, INLINE_BLAME_SET_ID, &[deco]);
-    Some(blame)
+    cache.last_rendered = Some(render_key);
+    BlameUpdate::Updated(Some(blame))
+}
+
+fn exceeds_max_lines(text: &str, max_lines: usize) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let mut lines = 1usize;
+    for &b in text.as_bytes() {
+        if b == b'\n' {
+            lines += 1;
+            if lines > max_lines {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn nth_line_fast(text: &str, target_line0: u32) -> &str {
+    let bytes = text.as_bytes();
+    let mut cur_line = 0u32;
+    let mut start = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            if cur_line == target_line0 {
+                let end = if idx > start && bytes[idx - 1] == b'\r' {
+                    idx - 1
+                } else {
+                    idx
+                };
+                return &text[start..end];
+            }
+            cur_line += 1;
+            start = idx + 1;
+        }
+    }
+    if cur_line == target_line0 {
+        let mut end = bytes.len();
+        if end > start && bytes[end - 1] == b'\r' {
+            end -= 1;
+        }
+        &text[start..end]
+    } else {
+        ""
+    }
 }
 
 fn fetch_line_blame_quiet(
@@ -298,8 +454,7 @@ fn fetch_line_blame_quiet(
     path: &str,
     line0: u32,
 ) -> Option<BlameLine> {
-    let lines = cache.get_or_fetch(project, path).ok()?;
-    lines.iter().find(|b| b.line == line0).cloned()
+    cache.get_or_fetch_line(project, path, line0).ok().flatten()
 }
 
 /// 命令：`show-blame-details`（弹出当前行提交摘要与操作面板）。
@@ -327,8 +482,7 @@ pub fn show_blame_details(
         .map(|r| r.start.line)
         .unwrap_or(0);
 
-    let lines = cache.get_or_fetch(&project, &path)?;
-    let Some(blame) = lines.into_iter().find(|b| b.line == line0) else {
+    let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
         host::notify(
             NotificationLevel::Info,
             "OiGitToolBox",
@@ -387,8 +541,19 @@ pub fn show_blame_details(
         "open-line" => crate::remote::handle_file_remote_command(ctx, cfg, false, zh),
         "toggle-inline" => {
             cache.runtime_inline_hidden = !cache.runtime_inline_hidden;
+            cache.clear_rendered_state();
             if let Ok(doc) = editor.document() {
-                let _ = update_editor_blame(cache, &project, &path, &doc.text, line0, cfg, zh);
+                let _ = update_editor_blame(
+                    cache,
+                    &project,
+                    &path,
+                    &doc.text,
+                    doc.version,
+                    line0,
+                    true,
+                    cfg,
+                    zh,
+                );
             }
             Ok(())
         }
@@ -403,8 +568,7 @@ pub fn copy_line_commit_hash(cache: &mut BlameCache, ctx: &Invocation, zh: bool)
     };
     let path = editor.path();
     let line0 = editor.selections()?.first().map(|r| r.start.line).unwrap_or(0);
-    let lines = cache.get_or_fetch(&project, &path)?;
-    let Some(blame) = lines.into_iter().find(|b| b.line == line0) else {
+    let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
         return Ok(());
     };
     if is_uncommitted(&blame.commit) {
@@ -455,8 +619,7 @@ pub fn open_current_line_commit_in_remote(
     };
     let path = editor.path();
     let line0 = editor.selections()?.first().map(|r| r.start.line).unwrap_or(0);
-    let lines = cache.get_or_fetch(&project, &path)?;
-    let Some(blame) = lines.into_iter().find(|b| b.line == line0) else {
+    let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
         return Ok(());
     };
     if is_uncommitted(&blame.commit) {
@@ -503,8 +666,7 @@ pub fn show_commit_diff_command(
     };
     let path = editor.path();
     let line0 = editor.selections()?.first().map(|r| r.start.line).unwrap_or(0);
-    let lines = cache.get_or_fetch(&project, &path)?;
-    let Some(blame) = lines.into_iter().find(|b| b.line == line0) else {
+    let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
         return Ok(());
     };
     if is_uncommitted(&blame.commit) {
@@ -610,11 +772,9 @@ pub fn compute_code_vision_hints(
     if !cfg.enabled || !cfg.code_vision_enabled {
         return Vec::new();
     }
-    let Some(blame_lines) = cache.get_cached(&doc.path) else {
+    let Some(entry) = cache.get_cached_entry(&doc.path) else {
         return Vec::new();
     };
-    let by_line: HashMap<u32, &BlameLine> =
-        blame_lines.iter().map(|b| (b.line, b)).collect();
 
     let mut hints = Vec::new();
     for (idx, raw_line) in doc.text.lines().enumerate() {
@@ -625,7 +785,7 @@ pub fn compute_code_vision_hints(
         if !is_declaration_line(raw_line, &doc.language) {
             continue;
         }
-        let Some(blame) = by_line.get(&line0) else {
+        let Some(blame) = entry.by_line.get(&line0) else {
             continue;
         };
         if is_uncommitted(&blame.commit) {

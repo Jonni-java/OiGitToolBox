@@ -19,7 +19,7 @@ pub mod status;
 pub mod time_fmt;
 
 use autofetch::AutoFetchState;
-use blame::BlameCache;
+use blame::{BlameCache, BlameUpdate};
 use config::{is_zh_locale, tr, Config};
 use remote::PrTracker;
 use status::StatusTracker;
@@ -31,6 +31,8 @@ pub struct OiGitToolBox {
     autofetch: AutoFetchState,
     pr_tracker: PrTracker,
     last_line_blame: Option<BlameLine>,
+    cached_config: Option<Config>,
+    cached_zh: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +44,23 @@ struct CaretMovedPayload {
 }
 
 impl OiGitToolBox {
+    fn get_config(&mut self) -> (Config, bool) {
+        let cfg = self
+            .cached_config
+            .get_or_insert_with(Config::load)
+            .clone();
+        let zh = *self.cached_zh.get_or_insert_with(is_zh_locale);
+        (cfg, zh)
+    }
+
+    fn reload_config(&mut self) -> (Config, bool) {
+        let cfg = Config::load();
+        let zh = is_zh_locale();
+        self.cached_config = Some(cfg.clone());
+        self.cached_zh = Some(zh);
+        (cfg, zh)
+    }
+
     fn refresh_current_window(&mut self, ctx: &Invocation, cfg: &Config, zh: bool) {
         let Some(project) = ctx.project() else {
             return;
@@ -54,24 +73,7 @@ impl OiGitToolBox {
         }
         self.pr_tracker.observe_status(&project, cfg, zh);
 
-        if let Some(editor) = ctx.editor()
-            && let Ok(doc) = editor.document()
-        {
-            let line0 = editor
-                .selections()
-                .ok()
-                .and_then(|s| s.first().map(|r| r.start.line))
-                .unwrap_or(0);
-            self.last_line_blame = blame::update_editor_blame(
-                &mut self.blame_cache,
-                &project,
-                &editor.path(),
-                &doc.text,
-                line0,
-                cfg,
-                zh,
-            );
-        }
+        self.refresh_editor_blame_only(ctx, cfg, zh, true);
 
         status::refresh_project_status_ui(
             &mut self.status_tracker,
@@ -83,40 +85,78 @@ impl OiGitToolBox {
         );
     }
 
-    fn handle_caret_moved(&mut self, ctx: &Invocation, data: &str, cfg: &Config, zh: bool) {
-        let Ok(payload) = serde_json::from_str::<CaretMovedPayload>(data) else {
-            return;
-        };
-        if !payload.settled {
-            return;
-        }
+    /// 仅刷新当前编辑器行尾 Blame 与状态栏 Blame 项，不触发仓库状态与外部 git 进程。
+    fn refresh_editor_blame_only(
+        &mut self,
+        ctx: &Invocation,
+        cfg: &Config,
+        zh: bool,
+        allow_fetch: bool,
+    ) {
         let Some(project) = ctx.project() else {
             return;
         };
         let Some(editor) = ctx.editor() else {
             return;
         };
-        if editor.path() != payload.path {
+        let Ok(doc) = editor.document() else {
+            return;
+        };
+        let line0 = editor
+            .selections()
+            .ok()
+            .and_then(|s| s.first().map(|r| r.start.line))
+            .unwrap_or(0);
+        if let BlameUpdate::Updated(blame) = blame::update_editor_blame(
+            &mut self.blame_cache,
+            &project,
+            &editor.path(),
+            &doc.text,
+            doc.version,
+            line0,
+            allow_fetch,
+            cfg,
+            zh,
+        ) {
+            self.last_line_blame = blame;
+            status::update_status_bar_blame(self.last_line_blame.as_ref(), cfg, zh);
+        }
+    }
+
+    fn handle_caret_moved(
+        &mut self,
+        ctx: &Invocation,
+        path: &str,
+        line0: u32,
+        settled: bool,
+        cfg: &Config,
+        zh: bool,
+    ) {
+        let Some(project) = ctx.project() else {
+            return;
+        };
+        let Some(editor) = ctx.editor() else {
+            return;
+        };
+        if editor.path() != path {
             return;
         }
-        if let Ok(doc) = editor.document() {
-            self.last_line_blame = blame::update_editor_blame(
-                &mut self.blame_cache,
-                &project,
-                &payload.path,
-                &doc.text,
-                payload.line,
-                cfg,
-                zh,
-            );
-            status::refresh_project_status_ui(
-                &mut self.status_tracker,
-                &project,
-                cfg,
-                self.autofetch.runtime_paused,
-                self.last_line_blame.as_ref(),
-                zh,
-            );
+        let Ok(doc) = editor.document() else {
+            return;
+        };
+        if let BlameUpdate::Updated(blame) = blame::update_editor_blame(
+            &mut self.blame_cache,
+            &project,
+            path,
+            &doc.text,
+            doc.version,
+            line0,
+            settled,
+            cfg,
+            zh,
+        ) {
+            self.last_line_blame = blame;
+            status::update_status_bar_blame(self.last_line_blame.as_ref(), cfg, zh);
         }
     }
 }
@@ -137,8 +177,7 @@ impl Plugin for OiGitToolBox {
             let _ = host::subscribe(kind);
         }
 
-        let cfg = Config::load();
-        let zh = is_zh_locale();
+        let (cfg, zh) = self.reload_config();
         if let Ok(projects) = host::projects() {
             for project in projects {
                 if let Ok(Some(st)) = project.vcs_status() {
@@ -171,8 +210,7 @@ impl Plugin for OiGitToolBox {
         ctx: &Invocation,
         arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
-        let cfg = Config::load();
-        let zh = is_zh_locale();
+        let (cfg, zh) = self.reload_config();
 
         if !cfg.enabled && id != "refresh-status" {
             host::notify(
@@ -204,7 +242,8 @@ impl Plugin for OiGitToolBox {
             }
             "toggle-inline-blame" => {
                 self.blame_cache.runtime_inline_hidden = !self.blame_cache.runtime_inline_hidden;
-                self.refresh_current_window(ctx, &cfg, zh);
+                self.blame_cache.clear_rendered_state();
+                self.refresh_editor_blame_only(ctx, &cfg, zh, true);
             }
             "show-blame-details" => {
                 blame::show_blame_details(&mut self.blame_cache, ctx, &cfg, zh)?;
@@ -268,10 +307,30 @@ impl Plugin for OiGitToolBox {
     }
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
-        let cfg = Config::load();
-        let zh = is_zh_locale();
+        let (mut cfg, mut zh) = self.get_config();
+        let mut pending_caret: Option<(String, u32, bool)> = None;
 
         for event in events {
+            match event {
+                Event::Other { kind, data } if kind == EventKind::CaretMoved.name() => {
+                    if let Ok(payload) = serde_json::from_str::<CaretMovedPayload>(data) {
+                        let settled = match &pending_caret {
+                            Some((prev_path, _, prev_settled)) if prev_path == &payload.path => {
+                                *prev_settled || payload.settled
+                            }
+                            _ => payload.settled,
+                        };
+                        pending_caret = Some((payload.path, payload.line, settled));
+                    }
+                    continue;
+                }
+                _ => {
+                    if let Some((path, line, settled)) = pending_caret.take() {
+                        self.handle_caret_moved(ctx, &path, line, settled, &cfg, zh);
+                    }
+                }
+            }
+
             match event {
                 Event::VcsChanged(_) => {
                     self.blame_cache.invalidate_all();
@@ -279,10 +338,17 @@ impl Plugin for OiGitToolBox {
                 }
                 Event::FileSaved(path) => {
                     self.blame_cache.invalidate_file(path);
-                    self.refresh_current_window(ctx, &cfg, zh);
+                    self.refresh_editor_blame_only(ctx, &cfg, zh, true);
                 }
                 Event::FileOpened(_) | Event::EditorFocused(_) => {
-                    self.refresh_current_window(ctx, &cfg, zh);
+                    if let Some(project) = ctx.project()
+                        && let Ok(root) = project.root()
+                        && !self.status_tracker.last_status_by_project_root.contains_key(&root)
+                    {
+                        self.refresh_current_window(ctx, &cfg, zh);
+                    } else {
+                        self.refresh_editor_blame_only(ctx, &cfg, zh, true);
+                    }
                 }
                 Event::ProjectClosed(root) => {
                     status::on_project_closed(&mut self.status_tracker, root, &cfg, zh);
@@ -290,15 +356,17 @@ impl Plugin for OiGitToolBox {
                 Event::Scheduled => {
                     self.autofetch.on_scheduled(&cfg, zh);
                 }
-                Event::Other { kind, data } if kind == EventKind::CaretMoved.name() => {
-                    self.handle_caret_moved(ctx, data, &cfg, zh);
-                }
                 Event::Other { kind, .. } if kind == EventKind::SettingsChanged.name() => {
+                    (cfg, zh) = self.reload_config();
                     self.blame_cache.invalidate_all();
                     self.refresh_current_window(ctx, &cfg, zh);
                 }
                 _ => {}
             }
+        }
+
+        if let Some((path, line, settled)) = pending_caret {
+            self.handle_caret_moved(ctx, &path, line, settled, &cfg, zh);
         }
     }
 }
@@ -310,8 +378,7 @@ impl CommitChecks for OiGitToolBox {
         draft: &CommitDraft,
         _ctx: &Invocation,
     ) -> Result<Vec<CommitProblem>, Error> {
-        let cfg = Config::load();
-        let zh = is_zh_locale();
+        let (cfg, zh) = self.reload_config();
         match check {
             "commit-message" => Ok(commit::validate_commit_draft(draft, &cfg, zh)),
             _ => Ok(Vec::new()),
@@ -321,8 +388,7 @@ impl CommitChecks for OiGitToolBox {
 
 impl InlayHints for OiGitToolBox {
     fn inlay_hints(&mut self, doc: &InlayDocument, range: Range) -> Vec<InlayHint> {
-        let cfg = Config::load();
-        let zh = is_zh_locale();
+        let (cfg, zh) = self.get_config();
         blame::compute_code_vision_hints(
             &self.blame_cache,
             doc,

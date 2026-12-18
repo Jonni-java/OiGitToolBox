@@ -217,7 +217,13 @@ pub fn refresh_project_status_ui(
     }
 
     // 3. 状态栏当前行 Blame
-    if cfg.status_bar_blame_enabled
+    update_status_bar_blame(current_blame, cfg, zh);
+}
+
+/// 仅刷新底部状态栏的当前行 Blame 文本，不触发仓库状态查询或 Project View 重绘。
+pub fn update_status_bar_blame(current_blame: Option<&BlameLine>, cfg: &Config, zh: bool) {
+    if cfg.enabled
+        && cfg.status_bar_blame_enabled
         && let Some(blame) = current_blame
     {
         let now = now_unix_secs();

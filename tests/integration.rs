@@ -418,3 +418,97 @@ fn handles_optional_process_git_graceful_degradation_and_execution() {
     assert_eq!(hints.len(), 1);
     let _ = Error::Cancelled;
 }
+
+#[test]
+fn caret_moved_uses_cache_immediately_without_spawning_git_process() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+        "process:git",
+    ]);
+    host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+    host.on_process("git", |_, _| {
+        Ok(ProcessOutput {
+            status: Some(0),
+            stdout: "v0.1.0\n".into(),
+            stderr: String::new(),
+        })
+    });
+    host.set_vcs_reads(
+        vec![],
+        "/project/src/fast.rs",
+        vec![
+            BlameLine {
+                line: 0,
+                commit: "11111111".into(),
+                author: "Alice".into(),
+                date: 1_700_000_000,
+                summary: "first line".into(),
+            },
+            BlameLine {
+                line: 1,
+                commit: "22222222".into(),
+                author: "Bob".into(),
+                date: 1_700_000_000,
+                summary: "second line".into(),
+            },
+        ],
+        None,
+    );
+    host.open_editor("/project/src/fast.rs", "rust", "fn one() {}\nfn two() {}\n", &[(0, 0, 0, 0)]);
+
+    let mut plugin = OiGitToolBox::default();
+    plugin.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    // 首次 FileOpened 预热缓存
+    plugin.handle_events(&[Event::FileOpened("/project/src/fast.rs".into())], &host.invocation());
+    let baseline_runs = host.process_runs().len();
+
+    // 1. 快速移动（settled = false）+ 同一批次尾合并：命中缓存，立即渲染到第 1 行，且 0 次 git 子进程调用
+    plugin.handle_events(
+        &[
+            Event::Other {
+                kind: "caret-moved".into(),
+                data: r#"{"path":"/project/src/fast.rs","line":0,"col":3,"settled":false}"#.into(),
+            },
+            Event::Other {
+                kind: "caret-moved".into(),
+                data: r#"{"path":"/project/src/fast.rs","line":1,"col":2,"settled":false}"#.into(),
+            },
+        ],
+        &host.invocation(),
+    );
+    assert_eq!(host.process_runs().len(), baseline_runs);
+    let decos = host.styled_decorations();
+    let items = decos
+        .get(&(INLINE_BLAME_SET_ID.into(), "/project/src/fast.rs".into()))
+        .expect("line 1 inline blame should render immediately on settled=false");
+    assert_eq!(items[0].range.start.line, 1);
+    assert!(items[0].after.as_deref().unwrap().contains("Bob"));
+    assert!(items[0].after.as_deref().unwrap().contains("second line"));
+
+    // 2. 同行左右移动短路 + SettingsChanged 后刷新配置缓存
+    host.set_setting("inlineBlameShowSubject", "false");
+    plugin.handle_events(
+        &[
+            Event::Other {
+                kind: "caret-moved".into(),
+                data: r#"{"path":"/project/src/fast.rs","line":1,"col":5,"settled":true}"#.into(),
+            },
+            Event::Other {
+                kind: "settings-changed".into(),
+                data: r#"["inlineBlameShowSubject"]"#.into(),
+            },
+            Event::Other {
+                kind: "caret-moved".into(),
+                data: r#"{"path":"/project/src/fast.rs","line":1,"col":6,"settled":false}"#.into(),
+            },
+        ],
+        &host.invocation(),
+    );
+    let items_after = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/fast.rs".into())];
+    assert!(items_after[0].after.as_deref().unwrap().contains("Bob"));
+    assert!(!items_after[0].after.as_deref().unwrap().contains("second line"));
+}
