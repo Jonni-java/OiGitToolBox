@@ -1,9 +1,10 @@
 use openidea_plugin::commit::CommitChecks;
 use openidea_plugin::inlay_hints::{Document as InlayDocument, InlayHints};
 use openidea_plugin::mock::MockHost;
+use openidea_plugin::views::{ViewEvent, Views};
 use openidea_plugin::{
-    BlameLine, CommitDraft, CommitInfo, Error, Event, Plugin, Position, ProcessOutput,
-    Range, RepositoryInfo, RepositoryStatus, StatusMenuEntry,
+    BlameLine, CommitDraft, CommitInfo, Error, Event, HttpResponse, Plugin, Position,
+    ProcessOutput, Range, RepositoryInfo, RepositoryStatus, StatusMenuEntry,
 };
 
 use openidea_plugin_oi_gittoolbox::blame::INLINE_BLAME_SET_ID;
@@ -268,6 +269,7 @@ fn handles_remote_links_clipboard_navigation_and_first_push_pr() {
     }]);
     host.set_vcs_remotes(&[("origin", "git@github.com:suncall/oi.git")]);
     host.open_editor("/project/src/app.rs", "rust", "fn main() {\n    println!();\n}\n", &[(1, 0, 1, 5)]);
+    host.set_setting("remotePreviewInIde", "false");
 
     let mut plugin = OiGitToolBox::default();
     plugin
@@ -743,4 +745,240 @@ fn persists_blame_mode_and_reflects_selection_in_status_menu() {
         host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())].len(),
         3
     );
+}
+
+#[test]
+fn resolves_gitid_aliases_gitcode_and_auto_issue_links_in_hover() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+    ]);
+    host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+    host.set_vcs_remotes(&[
+        ("GitHub", "git@gitid-github-3ae4be6b:Jonni-java/OiGitToolBox.git"),
+        ("GitCode", "git@gitid-gitcode-ed11dcd1:J_onni/OiGitToolBox.git"),
+    ]);
+    host.set_vcs_reads(
+        vec![CommitInfo {
+            id: "abcd12345678".into(),
+            short_id: "abcd123".into(),
+            author: "Jonni".into(),
+            author_email: "jonni@suncall.net".into(),
+            date: 1_700_000_000,
+            subject: "fix: resolve lock #128".into(),
+            body: "See #42 for background".into(),
+            parents: vec![],
+        }],
+        "/project/src/pay.rs",
+        vec![BlameLine {
+            line: 0,
+            commit: "abcd12345678".into(),
+            author: "Jonni".into(),
+            date: 1_700_000_000,
+            summary: "fix: resolve lock #128".into(),
+        }],
+        None,
+    );
+    host.open_editor("/project/src/pay.rs", "rust", "fn pay() {}\n", &[(0, 0, 0, 0)]);
+
+    let mut plugin = OiGitToolBox::default();
+    plugin.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    plugin.handle_events(&[Event::FileOpened("/project/src/pay.rs".into())], &host.invocation());
+    plugin.handle_events(
+        &[Event::Other {
+            kind: "caret-moved".into(),
+            data: r#"{"path":"/project/src/pay.rs","line":0,"col":1,"settled":true}"#.into(),
+        }],
+        &host.invocation(),
+    );
+
+    let decos = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/pay.rs".into())];
+    let md = decos[0].markdown_hover.as_deref().unwrap();
+    assert!(md.contains("https://github.com/Jonni-java/OiGitToolBox/commit/abcd12345678"));
+    assert!(md.contains("[#128](https://github.com/Jonni-java/OiGitToolBox/issues/128)"));
+    assert!(md.contains("[#42](https://github.com/Jonni-java/OiGitToolBox/issues/42)"));
+}
+
+#[test]
+fn recovers_status_bar_menu_after_edit_and_keeps_actions_on_uncommitted_lines() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+    ]);
+    host.set_vcs_status(Some(sample_status("main", 0, 0, 1)));
+    host.set_vcs_reads(
+        vec![],
+        "/project/src/edit.rs",
+        vec![
+            BlameLine {
+                line: 0,
+                commit: "0000000000000000".into(),
+                author: "You".into(),
+                date: 0,
+                summary: String::new(),
+            },
+            BlameLine {
+                line: 1,
+                commit: "deadbeef1234".into(),
+                author: "Alice".into(),
+                date: 1_700_000_000,
+                summary: "stable line".into(),
+            },
+        ],
+        Some("diff --git a/src/edit.rs b/src/edit.rs\n+modified".into()),
+    );
+    host.open_editor("/project/src/edit.rs", "rust", "// dirty\nfn stable() {}\n", &[(0, 0, 0, 0)]);
+
+    let mut plugin = OiGitToolBox::default();
+    plugin.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    plugin.handle_events(&[Event::FileOpened("/project/src/edit.rs".into())], &host.invocation());
+
+    // 未提交行依然保留「查看未提交改动」和「在远程仓库打开当前行」菜单项
+    let menu_uncommitted = host.status_menu(STATUS_BAR_BLAME_ID);
+    assert!(menu_uncommitted.iter().any(|e| matches!(
+        e,
+        StatusMenuEntry::Action { command, .. } if command == "open-in-remote"
+    )));
+    assert!(menu_uncommitted.iter().any(|e| matches!(
+        e,
+        StatusMenuEntry::Action { command, .. } if command == "show-commit-diff"
+    )));
+
+    // 切到已提交第 1 行：先 settled=false 再 settled=true，状态栏必须恢复该行提交操作且不能卡死
+    plugin.handle_events(
+        &[Event::Other {
+            kind: "caret-moved".into(),
+            data: r#"{"path":"/project/src/edit.rs","line":1,"col":2,"settled":false}"#.into(),
+        }],
+        &host.invocation(),
+    );
+    plugin.handle_events(
+        &[Event::Other {
+            kind: "caret-moved".into(),
+            data: r#"{"path":"/project/src/edit.rs","line":1,"col":2,"settled":true}"#.into(),
+        }],
+        &host.invocation(),
+    );
+
+    let menu_committed = host.status_menu(STATUS_BAR_BLAME_ID);
+    assert!(menu_committed.iter().any(|e| matches!(
+        e,
+        StatusMenuEntry::Action { command, .. } if command == "open-commit-in-remote"
+    )));
+    assert!(host.status_items()[STATUS_BAR_BLAME_ID].text.contains("Alice"));
+}
+
+#[test]
+fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+        "net:api.github.com",
+    ]);
+    host.set_vcs_repositories(vec![RepositoryInfo {
+        root: "/project".into(),
+        relative_path: "src/app.rs".into(),
+        branch: Some("main".into()),
+        commit: Some("f3c397b8".into()),
+        upstream: None,
+        ahead: 0,
+        remotes: vec![
+            ("GitHub".into(), "git@gitid-github-3ae4be6b:Jonni-java/OiGitToolBox.git".into()),
+            ("Gitee".into(), "git@gitid-gitee-f9cb949a:jonniyang/OiGitToolBox.git".into()),
+        ],
+    }]);
+    host.set_vcs_reads(
+        vec![CommitInfo {
+            id: "f3c397b8aabb".into(),
+            short_id: "f3c397b".into(),
+            author: "jonniyang".into(),
+            author_email: "jonni@suncall.net".into(),
+            date: 1_700_000_000,
+            subject: "feat: remote preview #128".into(),
+            body: "Preview body".into(),
+            parents: vec![],
+        }],
+        "/project/src/app.rs",
+        vec![BlameLine {
+            line: 1,
+            commit: "f3c397b8aabb".into(),
+            author: "jonniyang".into(),
+            date: 1_700_000_000,
+            summary: "feat: remote preview #128".into(),
+        }],
+        None,
+    );
+    host.open_editor("/project/src/app.rs", "rust", "line1\nlet target = true;\nline3\n", &[(1, 0, 1, 0)]);
+
+    host.on_fetch(|req| {
+        if req.url.contains("api.github.com/repos/Jonni-java/OiGitToolBox/issues/128") {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: br#"{"title":"Support in-IDE preview dialog","state":"open","body":"Detail","html_url":"https://github.com/Jonni-java/OiGitToolBox/issues/128","user":{"login":"jonniyang"},"labels":[{"name":"enhancement"}]}"#.to_vec(),
+            })
+        } else {
+            Err(Error::Denied("net:ask denied".into()))
+        }
+    });
+
+    let mut plugin = OiGitToolBox::default();
+    plugin.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    plugin.handle_events(&[Event::FileOpened("/project/src/app.rs".into())], &host.invocation());
+
+    // 默认开启 remotePreviewInIde -> 打开内置弹框而非直接跳浏览器
+    plugin
+        .run_command("open-commit-in-remote", &host.invocation(), None)
+        .unwrap();
+    assert!(host.opened_urls().is_empty());
+    assert_eq!(host.revealed_views(), vec!["remote-preview"]);
+    let msgs = host.view_messages();
+    assert!(msgs.iter().any(|(v, m)| v == "remote-preview" && m.contains("Support in-IDE preview dialog") == false && m.contains("f3c397b8aabb")));
+
+    // 弹框请求拉取 GitHub #128
+    plugin
+        .handle(
+            "remote-preview",
+            ViewEvent::Message(
+                r#"{"type":"fetch-issue","number":128,"remote_index":0,"fallback_url":"https://github.com/Jonni-java/OiGitToolBox/issues/128"}"#.into(),
+            ),
+            &host.invocation(),
+        )
+        .unwrap();
+    assert!(host
+        .view_messages()
+        .iter()
+        .any(|(v, m)| v == "remote-preview" && m.contains("Support in-IDE preview dialog")));
+
+    // 切换到 Gitee 远端且网络被拒时降级回传 issue-error，不崩溃
+    plugin
+        .handle(
+            "remote-preview",
+            ViewEvent::Message(
+                r#"{"type":"fetch-issue","number":128,"remote_index":1,"fallback_url":"https://gitee.com/jonniyang/OiGitToolBox/issues/128"}"#.into(),
+            ),
+            &host.invocation(),
+        )
+        .unwrap();
+    assert!(host
+        .view_messages()
+        .iter()
+        .any(|(v, m)| v == "remote-preview" && m.contains("issue-error")));
+
+    // 关闭 remotePreviewInIde 时退回直接打开浏览器（无 origin 的多远端时弹出选择框）
+    host.set_setting("remotePreviewInIde", "false");
+    host.answer_next_prompt(Some(&["0"]));
+    plugin
+        .run_command("open-in-remote", &host.invocation(), None)
+        .unwrap();
+    assert!(!host.opened_urls().is_empty());
 }

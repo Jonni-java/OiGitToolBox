@@ -7,13 +7,14 @@ use openidea_plugin::{
     host, BlameLine, CommitInfo, DecorationColors, Error, FileDiff, Invocation, NotificationLevel,
     PickItem, Position, Project, Range, StyledDecoration,
 };
+use regex::Regex;
 
 use crate::config::{
     compile_issue_rules, extract_issues, extract_issues_compiled, linkify_issues_markdown_compiled,
     tr, AuthorFormat, CompiledIssueRule, Config, DateFormat, InlineBlameDisplayMode, IssueRule,
 };
 use crate::git_cli::{notify_git_cli_error, run_git_in_repo};
-use crate::remote::{resolve_primary_remote, RemoteRepo};
+use crate::remote::{choose_remote, resolve_all_remotes, resolve_primary_remote, RemoteRepo};
 use crate::time_fmt::{format_datetime, format_iso_date, format_relative, now_unix_secs};
 
 pub const INLINE_BLAME_SET_ID: &str = "oigittoolbox.inline-blame";
@@ -61,11 +62,53 @@ pub struct BlameCache {
     pub runtime_inline_hidden: bool,
     pub runtime_mode_override: Option<InlineBlameDisplayMode>,
     pub last_caret_line_by_file: HashMap<String, u32>,
+    pub last_active_path: Option<String>,
 }
 
 impl BlameCache {
     pub fn set_issue_rules(&mut self, rules: &[IssueRule]) {
         self.compiled_issues = compile_issue_rules(rules);
+    }
+
+    /// 返回最近一次活跃编辑器的 `(文件路径, 0-based 行号)`，用于底部状态栏失焦时回退定位。
+    pub fn last_active_location(&self) -> Option<(String, u32)> {
+        let path = self.last_active_path.as_ref()?;
+        let line0 = self.last_caret_line_by_file.get(path).copied().unwrap_or(0);
+        Some((path.clone(), line0))
+    }
+
+    /// 从当前文件缓存获取完整 `CommitInfo`。
+    pub fn get_cached_commit(&self, path: &str, commit: &str) -> Option<CommitInfo> {
+        self.get_cached_entry(path)
+            .and_then(|e| e.commits.get(commit).cloned())
+    }
+
+    /// 确保加载过该文件提交日志后返回完整 `CommitInfo`。
+    pub fn fetch_or_cached_commit(
+        &mut self,
+        project: &Project,
+        path: &str,
+        commit: &str,
+    ) -> Option<CommitInfo> {
+        let _ = self.ensure_file_cached(project, path);
+        self.ensure_commits_loaded(project, path);
+        self.get_cached_commit(path, commit)
+    }
+
+    /// 对外暴露当前文件所属仓库的受支持远程列表。
+    pub fn remotes_for_file(
+        &self,
+        project: &Project,
+        path: &str,
+        cfg: &Config,
+    ) -> Vec<(String, RemoteRepo)> {
+        let remotes = project
+            .vcs_repository_at(path)
+            .ok()
+            .flatten()
+            .map(|r| r.remotes)
+            .unwrap_or_else(|| project.vcs_remotes().unwrap_or_default());
+        resolve_all_remotes(&remotes, &cfg.custom_hosting_mappings)
     }
 
     pub fn effective_mode(&self, cfg: &Config) -> InlineBlameDisplayMode {
@@ -359,6 +402,24 @@ pub fn format_status_blame(line: &BlameLine, cfg: &Config, now_secs: i64, zh: bo
     }
 }
 
+/// 合并用户配置的 `issueRules` 与托管平台内置 `#123` Issue 自动识别规则。
+/// 当用户未手动配置时，仍可自动把提交标题/正文中的 `#128` 变成可点击 Issue 链接。
+pub fn effective_issue_rules(
+    custom: &[CompiledIssueRule],
+    remote: Option<&RemoteRepo>,
+) -> Vec<CompiledIssueRule> {
+    let mut rules = custom.to_vec();
+    if let Some(tpl) = remote.and_then(RemoteRepo::issue_url_template)
+        && let Ok(re) = Regex::new(r"#(\d+)\b")
+    {
+        rules.push(CompiledIssueRule {
+            regex: re,
+            url_template: tpl,
+        });
+    }
+    rules
+}
+
 /// 构建悬停 Markdown 详情卡片。
 pub fn build_markdown_hover(
     line: &BlameLine,
@@ -377,12 +438,13 @@ pub fn build_markdown_hover(
         .to_string();
     }
 
+    let rules = effective_issue_rules(compiled_issues, remote);
     let short_hash: String = line.commit.chars().take(8).collect();
     let raw_subject = commit_detail
         .map(|c| c.subject.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(line.summary.as_str());
-    let linked_subject = linkify_issues_markdown_compiled(raw_subject, compiled_issues);
+    let linked_subject = linkify_issues_markdown_compiled(raw_subject, &rules);
 
     let author_line = match commit_detail {
         Some(c) if !c.author_email.is_empty() => format!("{} <{}>", c.author, c.author_email),
@@ -397,7 +459,7 @@ pub fn build_markdown_hover(
     if let Some(c) = commit_detail
         && !c.body.trim().is_empty()
     {
-        let linked_body = linkify_issues_markdown_compiled(c.body.trim(), compiled_issues);
+        let linked_body = linkify_issues_markdown_compiled(c.body.trim(), &rules);
         md.push_str("\n\n---\n\n");
         md.push_str(&linked_body);
     }
@@ -467,6 +529,7 @@ pub fn update_editor_blame(
     cfg: &Config,
     zh: bool,
 ) -> BlameUpdate {
+    cache.last_active_path = Some(path.to_string());
     cache.last_caret_line_by_file.insert(path.to_string(), line0);
     let mode = cache.effective_mode(cfg);
 
@@ -491,6 +554,15 @@ pub fn update_editor_blame(
         cache.last_rendered = Some((path.to_string(), line0, doc_version, cache.epoch, mode));
         cache.last_prepopulated = None;
         return BlameUpdate::Updated(None);
+    }
+
+    // 文档版本变化（用户在编辑器中新增/修改/撤销行）且允许拉取时，失效旧缓存以获取含未保存行的新 Blame
+    if allow_fetch
+        && let Some(entry) = cache.get_cached_entry(path)
+        && entry.doc_version != 0
+        && entry.doc_version != doc_version
+    {
+        cache.invalidate_file(path);
     }
 
     if !cache.is_file_cached(path) {
@@ -531,6 +603,7 @@ pub fn update_caret_blame_fast(
     cfg: &Config,
     zh: bool,
 ) -> BlameUpdate {
+    cache.last_active_path = Some(path.to_string());
     cache.last_caret_line_by_file.insert(path.to_string(), line0);
     let mode = cache.effective_mode(cfg);
 
@@ -618,6 +691,16 @@ pub fn update_caret_blame_fast(
             zh,
             true,
         );
+    }
+
+    // settled=false 阶段可能已先写入 last_rendered 并将状态吞为 CaretRenderedOnly，
+    // 光标停稳时若装饰未变（Unchanged），仍需把当前行 Blame 返回给状态栏与底部衍生菜单，避免卡在旧行/未提交行状态。
+    if settled && matches!(res, BlameUpdate::Unchanged) {
+        let line_blame = cache
+            .get_cached_line(path, line0)
+            .cloned()
+            .or_else(|| fetch_line_blame_quiet(cache, project, path, line0));
+        return BlameUpdate::Updated(line_blame);
     }
 
     res
@@ -854,6 +937,23 @@ fn fetch_line_blame_quiet(
     cache.get_or_fetch_line(project, path, line0).ok().flatten()
 }
 
+/// 优先读取当前聚焦编辑器的路径与行号；状态栏失焦触发命令时回退到最近记录的活跃行。
+pub fn resolve_active_line_location(
+    cache: &BlameCache,
+    ctx: &Invocation,
+) -> Option<(String, u32)> {
+    if let Some(editor) = ctx.editor() {
+        let path = editor.path();
+        let line0 = editor
+            .selections()
+            .ok()
+            .and_then(|s| s.first().map(|r| r.start.line))
+            .unwrap_or(0);
+        return Some((path, line0));
+    }
+    cache.last_active_location()
+}
+
 /// 命令：`show-blame-details`（弹出当前行提交摘要与操作面板）。
 pub fn show_blame_details(
     cache: &mut BlameCache,
@@ -864,7 +964,7 @@ pub fn show_blame_details(
     let Some(project) = ctx.project() else {
         return Ok(());
     };
-    let Some(editor) = ctx.editor() else {
+    let Some((path, line0)) = resolve_active_line_location(cache, ctx) else {
         host::notify(
             NotificationLevel::Info,
             "OiGitToolBox",
@@ -872,12 +972,6 @@ pub fn show_blame_details(
         );
         return Ok(());
     };
-    let path = editor.path();
-    let line0 = editor
-        .selections()?
-        .first()
-        .map(|r| r.start.line)
-        .unwrap_or(0);
 
     let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
         host::notify(
@@ -935,10 +1029,18 @@ pub fn show_blame_details(
         "copy-hash" => copy_hash_or_prompt(&blame.commit, zh),
         "show-diff" => show_commit_diff_for_hash(&project, &path, &blame.commit, zh),
         "open-commit" => open_commit_remote(&project, &path, &blame.commit, cfg, zh),
-        "open-line" => crate::remote::handle_file_remote_command(ctx, cfg, false, zh),
+        "open-line" => crate::remote::handle_file_remote_command(
+            ctx,
+            cfg,
+            false,
+            zh,
+            cache.last_active_location(),
+        ),
         "toggle-inline" => {
             cache.set_inline_hidden(!cache.runtime_inline_hidden);
-            if let Ok(doc) = editor.document() {
+            if let Some(editor) = ctx.editor()
+                && let Ok(doc) = editor.document()
+            {
                 let _ = update_editor_blame(
                     cache,
                     &project,
@@ -959,12 +1061,23 @@ pub fn show_blame_details(
 
 /// 命令：`copy-line-commit-hash`。
 pub fn copy_line_commit_hash(cache: &mut BlameCache, ctx: &Invocation, zh: bool) -> Result<(), Error> {
-    let (Some(project), Some(editor)) = (ctx.project(), ctx.editor()) else {
+    let Some(project) = ctx.project() else {
         return Ok(());
     };
-    let path = editor.path();
-    let line0 = editor.selections()?.first().map(|r| r.start.line).unwrap_or(0);
+    let Some((path, line0)) = resolve_active_line_location(cache, ctx) else {
+        host::notify(
+            NotificationLevel::Info,
+            "OiGitToolBox",
+            tr(zh, "请先打开或聚焦代码文件", "Open or focus a file first"),
+        );
+        return Ok(());
+    };
     let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
+        host::notify(
+            NotificationLevel::Info,
+            "OiGitToolBox",
+            tr(zh, "当前行暂无 Blame 记录", "No blame information for current line"),
+        );
         return Ok(());
     };
     if is_uncommitted(&blame.commit) {
@@ -1003,19 +1116,30 @@ fn copy_hash_or_prompt(hash: &str, zh: bool) -> Result<(), Error> {
     }
 }
 
-/// 命令：`open-commit-in-remote`。
+/// 命令：`open-commit-in-remote`（直接跳浏览器模式）。
 pub fn open_current_line_commit_in_remote(
     cache: &mut BlameCache,
     ctx: &Invocation,
     cfg: &Config,
     zh: bool,
 ) -> Result<(), Error> {
-    let (Some(project), Some(editor)) = (ctx.project(), ctx.editor()) else {
+    let Some(project) = ctx.project() else {
         return Ok(());
     };
-    let path = editor.path();
-    let line0 = editor.selections()?.first().map(|r| r.start.line).unwrap_or(0);
+    let Some((path, line0)) = resolve_active_line_location(cache, ctx) else {
+        host::notify(
+            NotificationLevel::Info,
+            "OiGitToolBox",
+            tr(zh, "请先打开或聚焦代码文件", "Open or focus a file first"),
+        );
+        return Ok(());
+    };
     let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
+        host::notify(
+            NotificationLevel::Info,
+            "OiGitToolBox",
+            tr(zh, "当前行暂无 Blame 记录", "No blame information for current line"),
+        );
         return Ok(());
     };
     if is_uncommitted(&blame.commit) {
@@ -1040,12 +1164,20 @@ fn open_commit_remote(
         Some(info) => info.remotes,
         None => project.vcs_remotes().unwrap_or_default(),
     };
-    let Some(remote) = resolve_primary_remote(&remotes, &cfg.custom_hosting_mappings) else {
+    let resolved = resolve_all_remotes(&remotes, &cfg.custom_hosting_mappings);
+    if resolved.is_empty() {
         host::notify(
             NotificationLevel::Warning,
             "OiGitToolBox",
-            tr(zh, "未找到受支持的远程仓库链接", "No supported remote repository found"),
+            tr(
+                zh,
+                "未识别到受支持的远程仓库平台，可在设置中配置自定义域名映射",
+                "Unsupported remote hosting platform. You can add a custom domain mapping in Settings.",
+            ),
         );
+        return Ok(());
+    }
+    let Some(remote) = choose_remote(resolved, zh)? else {
         return Ok(());
     };
     host::open_url(&remote.commit_url(commit))
@@ -1057,18 +1189,34 @@ pub fn show_commit_diff_command(
     ctx: &Invocation,
     zh: bool,
 ) -> Result<(), Error> {
-    let (Some(project), Some(editor)) = (ctx.project(), ctx.editor()) else {
+    let Some(project) = ctx.project() else {
         return Ok(());
     };
-    let path = editor.path();
-    let line0 = editor.selections()?.first().map(|r| r.start.line).unwrap_or(0);
+    let Some((path, line0)) = resolve_active_line_location(cache, ctx) else {
+        host::notify(
+            NotificationLevel::Info,
+            "OiGitToolBox",
+            tr(zh, "请先打开或聚焦代码文件", "Open or focus a file first"),
+        );
+        return Ok(());
+    };
     let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
+        host::notify(
+            NotificationLevel::Info,
+            "OiGitToolBox",
+            tr(zh, "当前行暂无 Blame 记录", "No blame information for current line"),
+        );
         return Ok(());
     };
     if is_uncommitted(&blame.commit) {
         // 未提交行直接打开工作区相对 HEAD 的 Diff
         if let Ok(Some(diff)) = project.vcs_diff(Some(&path), None) {
-            let current = editor.document().map(|d| d.text).unwrap_or_default();
+            let current = ctx
+                .editor()
+                .and_then(|ed| ed.document().ok())
+                .map(|d| d.text)
+                .or_else(|| project.read_file(&path).ok())
+                .unwrap_or_default();
             host::open_file_diff(
                 &FileDiff {
                     left: None,
@@ -1079,10 +1227,70 @@ pub fn show_commit_diff_command(
                 },
                 Some(&path),
             )?;
+        } else {
+            host::notify(
+                NotificationLevel::Info,
+                "OiGitToolBox",
+                tr(zh, "当前文件没有未提交的工作区改动", "No uncommitted working tree changes"),
+            );
         }
         return Ok(());
     }
     show_commit_diff_for_hash(&project, &path, &blame.commit, zh)
+}
+
+/// 列出指定 Commit 修改的文件清单 `(状态, 相对路径)`。
+pub fn list_commit_changed_files(
+    project: &Project,
+    repo_root: &str,
+    commit: &str,
+) -> Result<Vec<(String, String)>, crate::git_cli::GitCliError> {
+    let output = run_git_in_repo(
+        project,
+        repo_root,
+        &["diff-tree", "--no-commit-id", "--name-status", "-r", commit],
+    )?;
+    let mut files = Vec::new();
+    for line in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut parts = line.splitn(2, '\t');
+        let status = parts.next().unwrap_or("M").trim();
+        let rel = parts.next().unwrap_or("").trim();
+        if !rel.is_empty() {
+            files.push((status.to_string(), rel.to_string()));
+        }
+    }
+    Ok(files)
+}
+
+/// 打开指定 Commit 中单个变更文件的原生双栏 Diff。
+pub fn show_commit_diff_for_file(
+    project: &Project,
+    repo_root: &str,
+    commit: &str,
+    chosen_rel: &str,
+    zh: bool,
+) -> Result<(), Error> {
+    let short: String = commit.chars().take(8).collect();
+    let before = run_git_in_repo(project, repo_root, &["show", &format!("{commit}^:{chosen_rel}")]).ok();
+    let after = run_git_in_repo(project, repo_root, &["show", &format!("{commit}:{chosen_rel}")]).ok();
+    if before.is_none() && after.is_none() {
+        host::notify(
+            NotificationLevel::Warning,
+            "OiGitToolBox",
+            tr(zh, "无法读取该文件的提交内容（可能为二进制文件）", "Could not load file contents for diff"),
+        );
+        return Ok(());
+    }
+    host::open_file_diff(
+        &FileDiff {
+            left: before,
+            right: after,
+            left_label: Some(format!("{short}^")),
+            right_label: Some(short),
+            title: Some(chosen_rel.to_string()),
+        },
+        Some(chosen_rel),
+    )
 }
 
 fn show_commit_diff_for_hash(
@@ -1097,27 +1305,17 @@ fn show_commit_diff_for_hash(
         .or_else(|| project.root().ok())
         .unwrap_or_default();
 
-    let output = match run_git_in_repo(
-        project,
-        &repo_root,
-        &["diff-tree", "--no-commit-id", "--name-status", "-r", commit],
-    ) {
-        Ok(out) => out,
+    let files = match list_commit_changed_files(project, &repo_root, commit) {
+        Ok(f) => f,
         Err(err) => {
             notify_git_cli_error(&err, zh);
             return Ok(());
         }
     };
-
-    let mut items = Vec::new();
-    for line in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let mut parts = line.splitn(2, '\t');
-        let status = parts.next().unwrap_or("M").trim();
-        let rel = parts.next().unwrap_or("").trim();
-        if !rel.is_empty() {
-            items.push(PickItem::new(rel, rel).description(status));
-        }
-    }
+    let items: Vec<PickItem> = files
+        .into_iter()
+        .map(|(status, rel)| PickItem::new(&rel, &rel).description(&status))
+        .collect();
     if items.is_empty() {
         host::notify(
             NotificationLevel::Info,
@@ -1132,28 +1330,7 @@ fn show_commit_diff_for_hash(
     let Some(chosen_rel) = host::pick(&title, &items)? else {
         return Ok(());
     };
-
-    let before = run_git_in_repo(project, &repo_root, &["show", &format!("{commit}^:{chosen_rel}")]).ok();
-    let after = run_git_in_repo(project, &repo_root, &["show", &format!("{commit}:{chosen_rel}")]).ok();
-    if before.is_none() && after.is_none() {
-        host::notify(
-            NotificationLevel::Warning,
-            "OiGitToolBox",
-            tr(zh, "无法读取该文件的提交内容（可能为二进制文件）", "Could not load file contents for diff"),
-        );
-        return Ok(());
-    }
-
-    host::open_file_diff(
-        &FileDiff {
-            left: before,
-            right: after,
-            left_label: Some(format!("{short}^")),
-            right_label: Some(short),
-            title: Some(chosen_rel.clone()),
-        },
-        Some(&chosen_rel),
-    )
+    show_commit_diff_for_file(project, &repo_root, commit, &chosen_rel, zh)
 }
 
 /// Code Vision（Inlay Hints）：仅读取已缓存的 Blame 数据，绝对不阻塞编辑器编辑路径。

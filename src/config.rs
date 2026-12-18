@@ -117,6 +117,7 @@ pub enum HostingPlatform {
     Bitbucket,
     BitbucketServer,
     Gitee,
+    GitCode,
     Azure,
     CodeCommit,
 }
@@ -129,6 +130,7 @@ impl HostingPlatform {
             "bitbucket" => Some(Self::Bitbucket),
             "bitbucket-server" => Some(Self::BitbucketServer),
             "gitee" => Some(Self::Gitee),
+            "gitcode" => Some(Self::GitCode),
             "azure" => Some(Self::Azure),
             "codecommit" => Some(Self::CodeCommit),
             _ => None,
@@ -207,6 +209,8 @@ pub struct Config {
     pub branch_cleanup_exclusions: Vec<String>,
     pub create_pr_notification_enabled: bool,
     pub custom_hosting_mappings: Vec<CustomHostingMapping>,
+    /// 点击「在远程仓库打开」时是否先在 IDE 内置弹框中预览（关闭则直接跳转浏览器）。
+    pub remote_preview_in_ide: bool,
 }
 
 impl Default for Config {
@@ -259,6 +263,7 @@ impl Default for Config {
             ],
             create_pr_notification_enabled: true,
             custom_hosting_mappings: Vec::new(),
+            remote_preview_in_ide: true,
         }
     }
 }
@@ -358,6 +363,7 @@ impl Config {
         if let Some(mappings) = get_json_array::<CustomHostingMapping>("customHostingMappings") {
             cfg.custom_hosting_mappings = mappings;
         }
+        cfg.remote_preview_in_ide = get_bool("remotePreviewInIde", cfg.remote_preview_in_ide);
 
         cfg
     }

@@ -1,10 +1,10 @@
 //! 多代码托管平台远程链接解析、反向导航及首次 Push 创建 PR 提醒。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use openidea_plugin::{
-    host, Error, Invocation, NotificationAction, NotificationLevel, Position, Project, Range,
-    RepositoryInfo,
+    host, Error, Invocation, NotificationAction, NotificationLevel, PickItem, Position, Project,
+    Range, RepositoryInfo,
 };
 
 use crate::config::{tr, Config, CustomHostingMapping, HostingPlatform};
@@ -25,32 +25,69 @@ pub struct LocalTarget {
 
 /// 根据主机名和自定义映射识别代码托管平台。
 pub fn detect_platform(host_name: &str, custom: &[CustomHostingMapping]) -> Option<HostingPlatform> {
+    resolve_hosting(host_name, custom).map(|(platform, _)| platform)
+}
+
+/// 识别托管平台，并返回浏览器可访问的网页域名。
+///
+/// GitID 等多账号工具会把 remote 写成 `git@gitid-github-3ae4be6b:owner/repo.git` 这类
+/// `~/.ssh/config` Host 别名：别名不含 `.`，浏览器无法访问，必须映射回平台官方域名，
+/// 否则「在远程仓库打开」会因识别失败而没有任何效果。
+pub fn resolve_hosting(
+    host_name: &str,
+    custom: &[CustomHostingMapping],
+) -> Option<(HostingPlatform, String)> {
     let lower = host_name.trim().to_ascii_lowercase();
     for mapping in custom {
         if mapping.host.trim().eq_ignore_ascii_case(&lower)
             && let Some(platform) = HostingPlatform::from_str(&mapping.platform)
         {
-            return Some(platform);
+            return Some((platform, lower));
         }
     }
     if lower == "github.com" || lower.ends_with(".github.com") {
-        Some(HostingPlatform::GitHub)
-    } else if lower == "gitlab.com" || lower.contains("gitlab") {
-        Some(HostingPlatform::GitLab)
-    } else if lower == "bitbucket.org" {
-        Some(HostingPlatform::Bitbucket)
-    } else if lower == "gitee.com" || lower.ends_with(".gitee.com") {
-        Some(HostingPlatform::Gitee)
-    } else if lower == "dev.azure.com"
-        || lower.ends_with(".visualstudio.com")
-        || lower == "ssh.dev.azure.com"
-    {
-        Some(HostingPlatform::Azure)
-    } else if lower.starts_with("git-codecommit.") && lower.ends_with(".amazonaws.com") {
-        Some(HostingPlatform::CodeCommit)
-    } else {
-        None
+        return Some((HostingPlatform::GitHub, "github.com".into()));
     }
+    if lower == "gitlab.com" {
+        return Some((HostingPlatform::GitLab, lower));
+    }
+    if lower == "bitbucket.org" {
+        return Some((HostingPlatform::Bitbucket, lower));
+    }
+    if lower == "gitee.com" || lower.ends_with(".gitee.com") {
+        return Some((HostingPlatform::Gitee, "gitee.com".into()));
+    }
+    if lower == "gitcode.com" || lower.ends_with(".gitcode.com") {
+        return Some((HostingPlatform::GitCode, "gitcode.com".into()));
+    }
+    if lower == "gitcode.net" {
+        return Some((HostingPlatform::GitCode, lower));
+    }
+    if lower == "dev.azure.com" || lower.ends_with(".visualstudio.com") || lower == "ssh.dev.azure.com" {
+        return Some((HostingPlatform::Azure, lower));
+    }
+    if lower.starts_with("git-codecommit.") && lower.ends_with(".amazonaws.com") {
+        return Some((HostingPlatform::CodeCommit, lower));
+    }
+    if lower.contains("gitlab") && lower.contains('.') {
+        // 自建 GitLab（git.gitlab.company.com 等）保留原域名
+        return Some((HostingPlatform::GitLab, lower));
+    }
+    if lower.contains('.') {
+        return None;
+    }
+    // 不含 `.` 的 SSH Host 别名：按关键字映射到平台官方域名
+    const ALIASES: &[(&str, HostingPlatform, &str)] = &[
+        ("github", HostingPlatform::GitHub, "github.com"),
+        ("gitee", HostingPlatform::Gitee, "gitee.com"),
+        ("gitcode", HostingPlatform::GitCode, "gitcode.com"),
+        ("gitlab", HostingPlatform::GitLab, "gitlab.com"),
+        ("bitbucket", HostingPlatform::Bitbucket, "bitbucket.org"),
+    ];
+    ALIASES
+        .iter()
+        .find(|(keyword, _, _)| lower.contains(keyword))
+        .map(|(_, platform, web_host)| (*platform, (*web_host).to_string()))
 }
 
 /// 解析 Git Remote URL（HTTPS / SSH / SCP 语法）为规范化托管仓库描述。
@@ -79,7 +116,8 @@ pub fn parse_remote_url(raw: &str, custom: &[CustomHostingMapping]) -> Option<Re
     };
 
     let host_only = host_with_port.split(':').next().unwrap_or(host_with_port);
-    let platform = detect_platform(host_only, custom)?;
+    let (platform, web_host) = resolve_hosting(host_only, custom)?;
+    let host_only = web_host.as_str();
     let cleaned_path = raw_path
         .trim_start_matches('/')
         .trim_end_matches(".git")
@@ -144,7 +182,7 @@ impl RemoteRepo {
     /// 生成远程 Commit 详情 URL。
     pub fn commit_url(&self, commit: &str) -> String {
         match self.platform {
-            HostingPlatform::GitHub | HostingPlatform::Gitee => {
+            HostingPlatform::GitHub | HostingPlatform::Gitee | HostingPlatform::GitCode => {
                 format!("{}/commit/{commit}", self.base_web_url)
             }
             HostingPlatform::GitLab => format!("{}/-/commit/{commit}", self.base_web_url),
@@ -168,7 +206,7 @@ impl RemoteRepo {
             return self.repo_url();
         }
         match self.platform {
-            HostingPlatform::GitHub | HostingPlatform::Gitee => {
+            HostingPlatform::GitHub | HostingPlatform::Gitee | HostingPlatform::GitCode => {
                 let mut url = format!("{}/blob/{git_ref}/{rel}", self.base_web_url);
                 if let Some((start, end)) = lines {
                     if start == end {
@@ -239,6 +277,7 @@ impl RemoteRepo {
                 )
             }
             HostingPlatform::Gitee => format!("{}/pull/new/{branch}", self.base_web_url),
+            HostingPlatform::GitCode => format!("{}/merge_requests/new", self.base_web_url),
             HostingPlatform::Bitbucket => {
                 format!("{}/pull-requests/new?source={branch}", self.base_web_url)
             }
@@ -251,6 +290,53 @@ impl RemoteRepo {
             HostingPlatform::CodeCommit => format!("{}/pull-requests/new", self.base_web_url),
         }
     }
+
+    /// 平台展示名，用于弹框远端切换与多远端选择列表。
+    pub fn platform_label(&self) -> &'static str {
+        match self.platform {
+            HostingPlatform::GitHub => "GitHub",
+            HostingPlatform::GitLab => "GitLab",
+            HostingPlatform::Bitbucket | HostingPlatform::BitbucketServer => "Bitbucket",
+            HostingPlatform::Gitee => "Gitee",
+            HostingPlatform::GitCode => "GitCode",
+            HostingPlatform::Azure => "Azure Repos",
+            HostingPlatform::CodeCommit => "AWS CodeCommit",
+        }
+    }
+
+    /// `#123` 风格 Issue 的链接模板（`$1` 为编号）；不使用 `#数字` 编号的平台返回 `None`。
+    pub fn issue_url_template(&self) -> Option<String> {
+        match self.platform {
+            HostingPlatform::GitHub
+            | HostingPlatform::Gitee
+            | HostingPlatform::GitCode
+            | HostingPlatform::Bitbucket => Some(format!("{}/issues/$1", self.base_web_url)),
+            HostingPlatform::GitLab => Some(format!("{}/-/issues/$1", self.base_web_url)),
+            _ => None,
+        }
+    }
+
+    /// 公开 Issue 查询接口；用于在弹框内展示 Issue 标题与状态。
+    pub fn issue_api_url(&self, number: u64) -> Option<String> {
+        match self.platform {
+            HostingPlatform::GitHub => {
+                Some(format!("https://api.github.com/repos/{}/issues/{number}", self.path))
+            }
+            HostingPlatform::Gitee => {
+                Some(format!("https://gitee.com/api/v5/repos/{}/issues/{number}", self.path))
+            }
+            HostingPlatform::GitCode => Some(format!(
+                "https://api.gitcode.com/api/v5/repos/{}/issues/{number}",
+                self.path
+            )),
+            HostingPlatform::GitLab => Some(format!(
+                "https://{}/api/v4/projects/{}/issues/{number}",
+                self.host,
+                self.path.replace('/', "%2F")
+            )),
+            _ => None,
+        }
+    }
 }
 
 /// 从仓库所有 Remote 中优先选取 `origin`（否则取首个支持的托管平台）。
@@ -258,12 +344,50 @@ pub fn resolve_primary_remote(
     remotes: &[(String, String)],
     custom: &[CustomHostingMapping],
 ) -> Option<RemoteRepo> {
-    if let Some((_, url)) = remotes.iter().find(|(name, _)| name == "origin")
-        && let Some(repo) = parse_remote_url(url, custom)
-    {
-        return Some(repo);
+    resolve_all_remotes(remotes, custom).into_iter().next().map(|(_, repo)| repo)
+}
+
+/// 解析全部受支持的 Remote：`origin` 排第一，其余保持 Git 配置顺序，并按网页地址去重。
+pub fn resolve_all_remotes(
+    remotes: &[(String, String)],
+    custom: &[CustomHostingMapping],
+) -> Vec<(String, RemoteRepo)> {
+    let mut parsed: Vec<(String, RemoteRepo)> = remotes
+        .iter()
+        .filter_map(|(name, url)| parse_remote_url(url, custom).map(|repo| (name.clone(), repo)))
+        .collect();
+    parsed.sort_by_key(|(name, _)| if name == "origin" { 0 } else { 1 });
+
+    let mut seen_urls = HashSet::new();
+    parsed.retain(|(_, repo)| seen_urls.insert(repo.base_web_url.to_ascii_lowercase()));
+    parsed
+}
+
+/// 直接跳转浏览器时选择远端：只有一个或存在 `origin` 时直接使用，否则弹出平台选择列表。
+pub fn choose_remote(
+    remotes: Vec<(String, RemoteRepo)>,
+    zh: bool,
+) -> Result<Option<RemoteRepo>, Error> {
+    if remotes.len() <= 1 || remotes[0].0 == "origin" {
+        return Ok(remotes.into_iter().next().map(|(_, repo)| repo));
     }
-    remotes.iter().find_map(|(_, url)| parse_remote_url(url, custom))
+    let items: Vec<PickItem> = remotes
+        .iter()
+        .enumerate()
+        .map(|(idx, (name, repo))| {
+            let label = if name.eq_ignore_ascii_case(repo.platform_label()) {
+                repo.platform_label().to_string()
+            } else {
+                format!("{} ({name})", repo.platform_label())
+            };
+            PickItem::new(&idx.to_string(), &label).description(&repo.base_web_url)
+        })
+        .collect();
+    let Some(chosen) = host::pick(tr(zh, "选择要打开的远程仓库", "Select Remote Repository"), &items)? else {
+        return Ok(None);
+    };
+    let idx = chosen.parse::<usize>().unwrap_or(0);
+    Ok(remotes.into_iter().nth(idx).map(|(_, repo)| repo))
 }
 
 /// 解析来自浏览器剪贴板的代码文件链接，映射到当前打开的本地仓库文件与行号。
@@ -309,7 +433,7 @@ fn extract_rel_path(
 ) -> Option<String> {
     let trimmed = after_repo.trim_start_matches('/');
     match platform {
-        HostingPlatform::GitHub | HostingPlatform::Gitee => {
+        HostingPlatform::GitHub | HostingPlatform::Gitee | HostingPlatform::GitCode => {
             // blob/<ref>/<path...> 或 tree/<ref>/<path...>
             let rest = trimmed
                 .strip_prefix("blob/")
@@ -377,30 +501,46 @@ fn extract_line_number(fragment: Option<&str>, query: Option<&str>) -> Option<u3
     None
 }
 
-/// 命令：`open-in-remote` 或 `copy-remote-link`。
-pub fn handle_file_remote_command(
+/// 「在远程仓库打开 / 复制链接」所需的文件上下文与全部可用远端。
+pub struct FileRemoteTarget {
+    pub repo_root: String,
+    pub relative_path: String,
+    pub git_ref: String,
+    pub line_range: Option<(u32, u32)>,
+    pub remotes: Vec<(String, RemoteRepo)>,
+}
+
+impl FileRemoteTarget {
+    pub fn file_url(&self, repo: &RemoteRepo) -> String {
+        repo.file_url(&self.git_ref, &self.relative_path, self.line_range)
+    }
+}
+
+/// 解析当前文件（或状态栏点击时的最近编辑位置 `fallback`）对应的远程上下文；
+/// 失败时弹出明确通知并返回 `None`，避免用户点击后“没有效果”。
+pub fn resolve_file_remote_target(
     ctx: &Invocation,
     cfg: &Config,
-    copy_only: bool,
+    fallback: Option<(String, u32)>,
     zh: bool,
-) -> Result<(), Error> {
+) -> Result<Option<FileRemoteTarget>, Error> {
     let Some(project) = ctx.project() else {
         host::notify(
             NotificationLevel::Warning,
             "OiGitToolBox",
             tr(zh, "当前没有打开的项目", "No open project"),
         );
-        return Ok(());
+        return Ok(None);
     };
 
-    let (target_path, line_range) = resolve_target_path_and_lines(ctx);
+    let (target_path, line_range) = resolve_target_path_and_lines(ctx, fallback);
     let Some(path) = target_path else {
         host::notify(
             NotificationLevel::Warning,
             "OiGitToolBox",
             tr(zh, "未找到目标文件或目录", "No target file or directory found"),
         );
-        return Ok(());
+        return Ok(None);
     };
 
     let Some(repo_info) = project.vcs_repository_at(&path)? else {
@@ -409,10 +549,11 @@ pub fn handle_file_remote_command(
             "OiGitToolBox",
             tr(zh, "当前路径不在 Git 仓库中", "Target path is not inside a Git repository"),
         );
-        return Ok(());
+        return Ok(None);
     };
 
-    let Some(remote) = resolve_primary_remote(&repo_info.remotes, &cfg.custom_hosting_mappings) else {
+    let remotes = resolve_all_remotes(&repo_info.remotes, &cfg.custom_hosting_mappings);
+    if remotes.is_empty() {
         host::notify(
             NotificationLevel::Warning,
             "OiGitToolBox",
@@ -422,15 +563,39 @@ pub fn handle_file_remote_command(
                 "Unsupported remote hosting platform. You can add a custom domain mapping in Settings.",
             ),
         );
-        return Ok(());
-    };
+        return Ok(None);
+    }
 
     let git_ref = repo_info
         .branch
-        .as_deref()
-        .or(repo_info.commit.as_deref())
-        .unwrap_or("HEAD");
-    let url = remote.file_url(git_ref, &repo_info.relative_path, line_range);
+        .clone()
+        .or_else(|| repo_info.commit.clone())
+        .unwrap_or_else(|| "HEAD".into());
+    Ok(Some(FileRemoteTarget {
+        repo_root: repo_info.root,
+        relative_path: repo_info.relative_path,
+        git_ref,
+        line_range,
+        remotes,
+    }))
+}
+
+/// 命令：`open-in-remote`（浏览器模式）或 `copy-remote-link`。
+pub fn handle_file_remote_command(
+    ctx: &Invocation,
+    cfg: &Config,
+    copy_only: bool,
+    zh: bool,
+    fallback: Option<(String, u32)>,
+) -> Result<(), Error> {
+    let Some(target) = resolve_file_remote_target(ctx, cfg, fallback, zh)? else {
+        return Ok(());
+    };
+    let remotes = target.remotes.clone();
+    let Some(remote) = choose_remote(remotes, zh)? else {
+        return Ok(());
+    };
+    let url = target.file_url(&remote);
 
     if copy_only {
         match host::copy_to_clipboard(&url) {
@@ -588,7 +753,10 @@ pub fn collect_project_repositories(project: &Project) -> Vec<RepositoryInfo> {
     repos
 }
 
-fn resolve_target_path_and_lines(ctx: &Invocation) -> (Option<String>, Option<(u32, u32)>) {
+fn resolve_target_path_and_lines(
+    ctx: &Invocation,
+    fallback: Option<(String, u32)>,
+) -> (Option<String>, Option<(u32, u32)>) {
     if let Some(editor) = ctx.editor() {
         let path = editor.path();
         let lines = editor.selections().ok().and_then(|sels| {
@@ -602,6 +770,10 @@ fn resolve_target_path_and_lines(ctx: &Invocation) -> (Option<String>, Option<(u
             Some((start, end.max(start)))
         });
         return (Some(path), lines);
+    }
+    // 状态栏菜单点击时编辑器可能已失去焦点，回退到最近一次的光标位置
+    if let Some((path, line0)) = fallback {
+        return (Some(path), Some((line0 + 1, line0 + 1)));
     }
     if let Some(first_selected) = ctx.selected_paths().into_iter().next() {
         return (Some(first_selected), None);
@@ -667,6 +839,49 @@ mod tests {
         .unwrap();
         assert_eq!(aws.platform, HostingPlatform::CodeCommit);
         assert!(aws.commit_url("1234").contains("ap-southeast-1.console.aws.amazon.com"));
+    }
+
+    #[test]
+    fn resolves_gitid_ssh_aliases_and_gitcode_to_public_hosts() {
+        let gh = parse_remote_url("git@gitid-github-3ae4be6b:Jonni-java/OiGitToolBox.git", &[]).unwrap();
+        assert_eq!(gh.platform, HostingPlatform::GitHub);
+        assert_eq!(gh.base_web_url, "https://github.com/Jonni-java/OiGitToolBox");
+
+        let gitee = parse_remote_url("git@gitid-gitee-f9cb949a:jonniyang/OiGitToolBox.git", &[]).unwrap();
+        assert_eq!(gitee.base_web_url, "https://gitee.com/jonniyang/OiGitToolBox");
+
+        let gc = parse_remote_url("git@gitid-gitcode-ed11dcd1:J_onni/OiGitToolBox.git", &[]).unwrap();
+        assert_eq!(gc.platform, HostingPlatform::GitCode);
+        assert_eq!(
+            gc.file_url("main", "src/lib.rs", Some((16, 16))),
+            "https://gitcode.com/J_onni/OiGitToolBox/blob/main/src/lib.rs#L16"
+        );
+        assert_eq!(gc.issue_url_template().unwrap(), "https://gitcode.com/J_onni/OiGitToolBox/issues/$1");
+
+        let direct = parse_remote_url("https://gitcode.com/J_onni/OiGitToolBox.git", &[]).unwrap();
+        assert_eq!(direct.platform, HostingPlatform::GitCode);
+
+        // 无关别名与未知域名仍然不识别
+        assert!(parse_remote_url("git@my-server:team/app.git", &[]).is_none());
+        assert!(parse_remote_url("git@git.example.com:team/app.git", &[]).is_none());
+    }
+
+    #[test]
+    fn deduplicates_remotes_pointing_to_same_web_url_with_origin_first() {
+        let raw = vec![
+            ("GitCode".into(), "git@gitid-gitcode-ed11dcd1:J_onni/SunCall.git".into()),
+            ("GitHub".into(), "git@gitid-github-3ae4be6b:Jonni-java/SunCall.git".into()),
+            ("Gitee".into(), "git@gitid-gitee-f9cb949a:jonniyang/SunCall.git".into()),
+            ("gitcode".into(), "git@gitid-gitcode-ed11dcd1:J_onni/SunCall.git".into()),
+            ("gitea".into(), "git@gitid-gitee-f9cb949a:jonniyang/SunCall.git".into()),
+            ("origin".into(), "git@gitid-gitee-f9cb949a:jonniyang/SunCall.git".into()),
+        ];
+        let deduped = resolve_all_remotes(&raw, &[]);
+        assert_eq!(deduped.len(), 3);
+        assert_eq!(deduped[0].0, "origin");
+        assert_eq!(deduped[0].1.platform, HostingPlatform::Gitee);
+        assert_eq!(deduped[1].0, "GitCode");
+        assert_eq!(deduped[2].0, "GitHub");
     }
 
     #[test]

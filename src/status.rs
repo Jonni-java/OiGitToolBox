@@ -215,38 +215,59 @@ pub fn build_blame_status_menu(
         ),
     ];
 
-    if let Some(blame) = current_blame
-        && !is_uncommitted(&blame.commit)
-    {
-        let short_hash: String = blame.commit.chars().take(7).collect();
-        let author = if blame.author.trim().is_empty() {
-            "Unknown"
-        } else {
-            blame.author.trim()
-        };
-        let line_header = if zh {
-            format!("当前行：{short_hash} · {author}")
-        } else {
-            format!("Line: {short_hash} · {author}")
-        };
-        entries.push(StatusMenuEntry::Separator);
-        entries.push(StatusMenuEntry::Header(line_header));
-        entries.push(StatusMenuEntry::action(
-            tr(zh, "📋 复制 Commit Hash", "📋 Copy Commit Hash"),
-            "copy-line-commit-hash",
-        ));
-        entries.push(StatusMenuEntry::action(
-            tr(zh, "📄 查看提交变更文件", "📄 Show Commit Changes"),
-            "show-commit-diff",
-        ));
-        entries.push(StatusMenuEntry::action(
-            tr(zh, "🌐 在远程仓库打开此 Commit", "🌐 Open Commit in Remote"),
-            "open-commit-in-remote",
-        ));
-        entries.push(StatusMenuEntry::action(
-            tr(zh, "🔗 在远程仓库打开当前行", "🔗 Open Current Line in Remote"),
-            "open-in-remote",
-        ));
+    match current_blame {
+        Some(blame) if !is_uncommitted(&blame.commit) => {
+            let short_hash: String = blame.commit.chars().take(7).collect();
+            let author = if blame.author.trim().is_empty() {
+                "Unknown"
+            } else {
+                blame.author.trim()
+            };
+            let line_header = if zh {
+                format!("当前行：{short_hash} · {author}")
+            } else {
+                format!("Line: {short_hash} · {author}")
+            };
+            entries.push(StatusMenuEntry::Separator);
+            entries.push(StatusMenuEntry::Header(line_header));
+            entries.push(StatusMenuEntry::action(
+                tr(zh, "📋 复制 Commit Hash", "📋 Copy Commit Hash"),
+                "copy-line-commit-hash",
+            ));
+            entries.push(StatusMenuEntry::action(
+                tr(zh, "📄 查看提交变更文件", "📄 Show Commit Changes"),
+                "show-commit-diff",
+            ));
+            entries.push(StatusMenuEntry::action(
+                tr(zh, "🌐 在远程仓库打开此 Commit", "🌐 Open Commit in Remote"),
+                "open-commit-in-remote",
+            ));
+            entries.push(StatusMenuEntry::action(
+                tr(zh, "🔗 在远程仓库打开当前行", "🔗 Open Current Line in Remote"),
+                "open-in-remote",
+            ));
+        }
+        Some(_) => {
+            entries.push(StatusMenuEntry::Separator);
+            entries.push(StatusMenuEntry::Header(
+                tr(zh, "当前行：尚未提交的修改", "Line: Uncommitted Changes").into(),
+            ));
+            entries.push(StatusMenuEntry::action(
+                tr(zh, "📄 查看未提交改动 (Diff)", "📄 Show Uncommitted Changes"),
+                "show-commit-diff",
+            ));
+            entries.push(StatusMenuEntry::action(
+                tr(zh, "🔗 在远程仓库打开当前行", "🔗 Open Current Line in Remote"),
+                "open-in-remote",
+            ));
+        }
+        None => {
+            entries.push(StatusMenuEntry::Separator);
+            entries.push(StatusMenuEntry::action(
+                tr(zh, "🔗 在远程仓库打开当前行", "🔗 Open Current Line in Remote"),
+                "open-in-remote",
+            ));
+        }
     }
 
     entries

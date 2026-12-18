@@ -21,5 +21,7 @@
   "OiGitToolBox: Check Pending Changes / Unpushed Commits": "OiGitToolBox: Check Pending Changes / Unpushed Commits",
   "OiGitToolBox: Test Issue Rules": "OiGitToolBox: Test Issue Rules",
   "OiGitToolBox: Refresh Git Status Decorations": "OiGitToolBox: Refresh Git Status Decorations",
-  "OiGitToolBox: Commit Message Validation": "OiGitToolBox: Commit Message Validation"
+  "OiGitToolBox: Commit Message Validation": "OiGitToolBox: Commit Message Validation",
+  "OiGitToolBox: Remote Preview": "OiGitToolBox: Remote Preview",
+  "Open remote links in IDE preview dialog": "Open remote links in IDE preview dialog"
 }

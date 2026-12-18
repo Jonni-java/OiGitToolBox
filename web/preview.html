@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OiGitToolBox · Remote Preview</title>
+<style>
+  :root {
+    --bg: var(--openidea-bg, #1e1f22);
+    --panel: var(--openidea-panel-bg, #26282e);
+    --panel-alt: var(--openidea-hover-bg, #2d3038);
+    --border: var(--openidea-border, rgba(255, 255, 255, 0.10));
+    --text: var(--openidea-fg, #dfe1e5);
+    --muted: var(--openidea-muted-fg, #8d93a1);
+    --accent: var(--openidea-accent, #3574f0);
+    --accent-soft: rgba(53, 116, 240, 0.16);
+    --ok: #57c27c;
+    --warn: #e09f56;
+    --code-bg: #181a1f;
+    --line-hi: rgba(242, 138, 72, 0.16);
+    --line-bar: #f28a48;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Inter", sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    padding: 14px 16px 16px;
+    gap: 12px;
+  }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .remotes-bar { justify-content: space-between; }
+  .pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .pill {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--muted);
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .pill:hover { color: var(--text); border-color: rgba(255,255,255,0.2); }
+  .pill.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .tabs {
+    display: inline-flex;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .tab {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab.active {
+    background: var(--accent);
+    color: #fff;
+  }
+  .tab:disabled { opacity: 0.4; cursor: not-allowed; }
+  .url-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 10px;
+  }
+  .url-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    outline: none;
+  }
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+    color: var(--text);
+    padding: 5px 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn:hover { filter: brightness(1.12); }
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    gap: 8px;
+  }
+  .code-wrap {
+    background: var(--code-bg);
+    font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+    font-size: 12.5px;
+    line-height: 1.65;
+    padding: 8px 0;
+    overflow-x: auto;
+  }
+  .code-line {
+    display: flex;
+    padding: 0 14px;
+    border-left: 3px solid transparent;
+    white-space: pre;
+  }
+  .code-line.active {
+    background: var(--line-hi);
+    border-left-color: var(--line-bar);
+  }
+  .ln {
+    width: 44px;
+    flex: none;
+    color: var(--muted);
+    user-select: none;
+    text-align: right;
+    padding-right: 14px;
+  }
+  .code-line.active .ln { color: var(--line-bar); font-weight: 700; }
+  .commit-strip {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .commit-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .meta { color: var(--muted); font-size: 12px; }
+  .hash-badge {
+    font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+    background: var(--panel-alt);
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: var(--text);
+  }
+  .body-text {
+    white-space: pre-wrap;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    color: var(--text);
+  }
+  .issues-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .issue-chip {
+    appearance: none;
+    border: 1px solid rgba(53, 116, 240, 0.45);
+    background: var(--accent-soft);
+    color: #7eb0ff;
+    padding: 3px 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .issue-chip:hover { filter: brightness(1.15); }
+  .issue-card {
+    background: var(--code-bg);
+    border: 1px solid rgba(53, 116, 240, 0.35);
+    border-radius: 8px;
+    padding: 11px 13px;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .issue-card.visible { display: flex; }
+  .state-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    text-transform: uppercase;
+  }
+  .state-open { background: rgba(87, 194, 124, 0.16); color: var(--ok); }
+  .state-closed { background: rgba(155, 114, 242, 0.18); color: #be9eff; }
+  .files-list { display: flex; flex-direction: column; }
+  .file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .file-row:hover { background: var(--panel-alt); }
+  .file-status {
+    display: inline-block;
+    width: 18px;
+    font-family: "JetBrains Mono", Menlo, monospace;
+    font-weight: 700;
+    color: #7eb0ff;
+  }
+  .toast {
+    font-size: 12px;
+    color: var(--ok);
+    font-weight: 600;
+    display: none;
+  }
+  .toast.visible { display: inline; }
+  .empty {
+    padding: 40px 20px;
+    text-align: center;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <div class="empty" id="loading">正在加载仓库预览上下文…</div>
+</div>
+
+<script>
+(function () {
+  const api = window.openidea || null;
+  let state = { payload: null, mode: 'line', remoteIdx: 0, issueCache: {}, issueBox: null, copyMsg: '' };
+
+  function escapeHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function send(msg) {
+    if (api && typeof api.postMessage === 'function') {
+      api.postMessage(JSON.stringify(msg));
+    }
+  }
+
+  function render() {
+    const app = document.getElementById('app');
+    const p = state.payload;
+    if (!p) return;
+
+    const zh = !!p.zh;
+    const remotes = p.remotes || [];
+    const activeRemote = remotes[state.remoteIdx] || remotes[0] || {};
+    const activeUrl = (state.mode === 'commit' && p.commit) ? (activeRemote.commitUrl || '') : (activeRemote.lineUrl || '');
+
+    const remotePills = remotes.map((r, idx) => {
+      const sameName = String(r.name || '').toLowerCase() === String(r.platform || '').toLowerCase();
+      const label = sameName ? r.platform : `${r.platform} (${r.name})`;
+      return `<button class="pill ${idx === state.remoteIdx ? 'active' : ''}" data-remote="${idx}">${escapeHtml(label)}</button>`;
+    }).join('');
+
+    const hasCommit = !!p.commit;
+    const modeTabs = `
+      <div class="tabs">
+        <button class="tab ${state.mode === 'line' ? 'active' : ''}" data-mode="line">${zh ? '代码行预览' : 'Code Line'}</button>
+        <button class="tab ${state.mode === 'commit' ? 'active' : ''}" data-mode="commit" ${hasCommit ? '' : 'disabled'}>${zh ? 'Commit 详情' : 'Commit Details'}</button>
+      </div>`;
+
+    const urlBar = `
+      <div class="url-bar">
+        <span>🌐</span>
+        <input class="url-input" id="url-input" readonly value="${escapeHtml(activeUrl)}" />
+        <span class="toast ${state.copyMsg ? 'visible' : ''}" id="copy-toast">${escapeHtml(state.copyMsg)}</span>
+        <button class="btn" id="btn-copy">${zh ? '📋 复制链接' : '📋 Copy'}</button>
+        <button class="btn primary" id="btn-browser">${zh ? '↗ 在浏览器打开' : '↗ Open in Browser'}</button>
+      </div>`;
+
+    let mainHtml = '';
+    if (state.mode === 'line' || !p.commit) {
+      const linesHtml = (p.codeLines || []).map((cl) =>
+        `<div class="code-line ${cl.active ? 'active' : ''}"><span class="ln">${cl.line}</span><span>${escapeHtml(cl.text)}</span></div>`
+      ).join('') || `<div class="empty">${zh ? '暂无代码行内容预览' : 'No source preview'}</div>`;
+
+      const commitFoot = p.commit ? `
+        <div class="commit-strip" style="border-top:1px solid var(--border)">
+          <div class="row" style="justify-content:space-between">
+            <div>
+              <span class="hash-badge">${escapeHtml(p.commit.shortHash)}</span>
+              <strong>${escapeHtml(p.commit.author)}</strong>
+              <span class="meta">· ${escapeHtml(p.commit.relativeTime)} · ${escapeHtml(p.commit.subject)}</span>
+            </div>
+            <button class="btn" data-mode="commit">${zh ? '查看此 Commit 变更 →' : 'View Commit →'}</button>
+          </div>
+          ${renderIssuesHtml(p.commit.issues, zh)}
+          ${renderIssueCardHtml(zh)}
+        </div>` : `
+        <div class="commit-strip" style="border-top:1px solid var(--border)">
+          <span class="meta">${zh ? '当前行包含尚未提交的本地改动（远程 URL 仍指向当前分支对应文件与行号）。' : 'Current line has uncommitted local changes.'}</span>
+        </div>`;
+
+      mainHtml = `
+        <div class="card">
+          <div class="card-head">
+            <span>📄 <strong>${escapeHtml(p.filePath)}</strong> · ⎇ ${escapeHtml(p.branch)} · ${zh ? `第 ${p.line1Based} 行` : `Line ${p.line1Based}`}</span>
+            <span>${escapeHtml(activeRemote.platform || '')}</span>
+          </div>
+          <div class="code-wrap">${linesHtml}</div>
+          ${commitFoot}
+        </div>`;
+    } else {
+      const c = p.commit;
+      const filesHtml = (c.changedFiles || []).map((f) =>
+        `<div class="file-row" data-diff-path="${escapeHtml(f.path)}">
+           <div><span class="file-status">${escapeHtml(f.status)}</span><span>${escapeHtml(f.path)}</span></div>
+           <span class="btn">${zh ? '对比 Diff' : 'View Diff'}</span>
+         </div>`
+      ).join('');
+
+      const filesSection = c.diffRequiresGitPermission
+        ? `<div class="commit-strip"><span class="meta">${zh ? '如需在此查看变更文件与双栏 Diff，请在 Settings › Plugins › OiGitToolBox 中授予可选权限 process:git。' : 'Grant process:git capability in Settings to inspect changed files.'}</span></div>`
+        : (filesHtml
+            ? `<div class="files-list">${filesHtml}</div>`
+            : `<div class="commit-strip"><span class="meta">${zh ? '无文件变更记录' : 'No changed files'}</span></div>`);
+
+      mainHtml = `
+        <div class="card">
+          <div class="commit-strip">
+            <div class="commit-title">${escapeHtml(c.subject)}</div>
+            <div class="meta">
+              <span class="hash-badge">${escapeHtml(c.shortHash)}</span>
+              · ${escapeHtml(c.author)}${c.email ? ` &lt;${escapeHtml(c.email)}&gt;` : ''}
+              · ${escapeHtml(c.relativeTime)}（${escapeHtml(c.absoluteTime)}）
+            </div>
+            ${c.body ? `<div class="body-text">${escapeHtml(c.body)}</div>` : ''}
+            ${renderIssuesHtml(c.issues, zh)}
+            ${renderIssueCardHtml(zh)}
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <span>${zh ? `变更文件 (${(c.changedFiles || []).length})` : `Changed Files (${(c.changedFiles || []).length})`}</span>
+            <span>${zh ? '点击文件打开 OpenIDEA 双栏 Diff' : 'Click a file to open side-by-side Diff'}</span>
+          </div>
+          ${filesSection}
+        </div>`;
+    }
+
+    app.innerHTML = `
+      <div class="row remotes-bar">
+        <div class="pills">${remotePills}</div>
+        ${modeTabs}
+      </div>
+      ${urlBar}
+      ${mainHtml}`;
+
+    bindEvents(activeUrl);
+  }
+
+  function renderIssuesHtml(issues, zh) {
+    if (!issues || !issues.length) return '';
+    const chips = issues.map((iss, idx) =>
+      `<button class="issue-chip" data-issue-idx="${idx}">${escapeHtml(iss.text)}${iss.number ? (zh ? ' · 点击查看' : ' · Inspect') : ' ↗'}</button>`
+    ).join('');
+    return `<div class="issues-row"><span class="meta">${zh ? '关联 Issue：' : 'Issues:'}</span>${chips}</div>`;
+  }
+
+  function renderIssueCardHtml(zh) {
+    const box = state.issueBox;
+    if (!box) return '<div class="issue-card"></div>';
+    if (box.loading) {
+      return `<div class="issue-card visible"><span class="meta">${zh ? `正在拉取 #${box.number} 在线详情…` : `Fetching #${box.number}…`}</span></div>`;
+    }
+    if (box.error) {
+      return `
+        <div class="issue-card visible">
+          <div class="row" style="justify-content:space-between">
+            <strong>#${box.number}</strong>
+            <button class="btn primary" data-open-url="${escapeHtml(box.fallbackUrl)}">${zh ? '↗ 在浏览器打开' : '↗ Open in Browser'}</button>
+          </div>
+          <div class="meta" style="color:var(--warn)">${escapeHtml(box.error)}</div>
+        </div>`;
+    }
+    const labelsHtml = (box.labels || []).map((l) => `<span class="hash-badge">${escapeHtml(l)}</span>`).join(' ');
+    const openCls = String(box.state || '').toLowerCase() === 'closed' ? 'state-closed' : 'state-open';
+    return `
+      <div class="issue-card visible">
+        <div class="row" style="justify-content:space-between">
+          <div class="row">
+            <span class="state-pill ${openCls}">${escapeHtml(box.state)}</span>
+            <strong>#${box.number} ${escapeHtml(box.title)}</strong>
+          </div>
+          <button class="btn primary" data-open-url="${escapeHtml(box.webUrl)}">${zh ? '↗ 浏览器查看' : '↗ Browser'}</button>
+        </div>
+        <div class="meta">${box.author ? `@${escapeHtml(box.author)} ` : ''}${labelsHtml}</div>
+        ${box.body ? `<div class="body-text">${escapeHtml(box.body)}</div>` : ''}
+      </div>`;
+  }
+
+  function bindEvents(activeUrl) {
+    document.querySelectorAll('[data-remote]').forEach((el) => {
+      el.onclick = () => {
+        state.remoteIdx = Number(el.dataset.remote);
+        state.issueBox = null;
+        render();
+      };
+    });
+    document.querySelectorAll('[data-mode]').forEach((el) => {
+      el.onclick = () => {
+        if (!el.disabled) {
+          state.mode = el.dataset.mode;
+          render();
+        }
+      };
+    });
+    const copyBtn = document.getElementById('btn-copy');
+    if (copyBtn) copyBtn.onclick = () => send({ type: 'copy-text', text: activeUrl });
+    const browserBtn = document.getElementById('btn-browser');
+    if (browserBtn) browserBtn.onclick = () => send({ type: 'open-url', url: activeUrl });
+
+    document.querySelectorAll('[data-open-url]').forEach((el) => {
+      el.onclick = () => send({ type: 'open-url', url: el.dataset.openUrl });
+    });
+
+    document.querySelectorAll('[data-diff-path]').forEach((el) => {
+      el.onclick = () => {
+        if (state.payload && state.payload.commit) {
+          send({ type: 'open-diff', commit: state.payload.commit.hash, path: el.dataset.diffPath });
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-issue-idx]').forEach((el) => {
+      el.onclick = () => {
+        const iss = state.payload?.commit?.issues?.[Number(el.dataset.issueIdx)];
+        if (!iss) return;
+        if (!iss.number) {
+          send({ type: 'open-url', url: iss.url });
+          return;
+        }
+        const cacheKey = `${state.remoteIdx}:${iss.number}`;
+        if (state.issueCache[cacheKey]) {
+          state.issueBox = state.issueCache[cacheKey];
+          render();
+          return;
+        }
+        state.issueBox = { loading: true, number: iss.number, fallbackUrl: iss.url };
+        render();
+        send({
+          type: 'fetch-issue',
+          number: iss.number,
+          remote_index: state.remoteIdx,
+          fallback_url: iss.url,
+        });
+      };
+    });
+  }
+
+  if (api && typeof api.onMessage === 'function') {
+    api.onMessage((raw) => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.type === 'init' && msg.payload) {
+          state.payload = msg.payload;
+          state.mode = msg.payload.mode || 'line';
+          state.remoteIdx = 0;
+          state.issueBox = null;
+          state.copyMsg = '';
+          render();
+        } else if (msg.type === 'copied') {
+          const zh = !!(state.payload && state.payload.zh);
+          state.copyMsg = msg.ok ? (zh ? '✓ 已复制' : '✓ Copied') : (msg.hint || 'Copy failed');
+          render();
+          setTimeout(() => { state.copyMsg = ''; render(); }, 1800);
+        } else if (msg.type === 'issue-detail') {
+          const detail = { loading: false, ...msg };
+          state.issueCache[`${state.remoteIdx}:${msg.number}`] = detail;
+          state.issueBox = detail;
+          render();
+        } else if (msg.type === 'issue-error') {
+          state.issueBox = {
+            loading: false,
+            number: msg.number,
+            error: msg.reason,
+            fallbackUrl: msg.fallbackUrl,
+          };
+          render();
+        }
+      } catch (_) {}
+    });
+  }
+
+  send({ type: 'ready' });
+})();
+</script>
+</body>
+</html>

@@ -31,6 +31,12 @@
       "group": "Remote Repositories",
       "default": true
     },
+    "remotePreviewInIde": {
+      "type": "boolean",
+      "title": "Open remote links in IDE preview dialog",
+      "group": "Remote Repositories",
+      "default": true
+    },
     "customHostingMappings": {
       "type": "array",
       "title": "Custom self-hosted Git domain mappings",
@@ -52,6 +58,7 @@
               "bitbucket",
               "bitbucket-server",
               "gitee",
+              "gitcode",
               "azure",
               "codecommit"
             ],

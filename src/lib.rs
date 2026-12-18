@@ -2,6 +2,7 @@
 
 use openidea_plugin::commit::{CommitChecks, CommitProblem};
 use openidea_plugin::inlay_hints::{Document as InlayDocument, InlayHint, InlayHints};
+use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
     host, register_plugin, BlameLine, CommitDraft, Context, Error, Event, EventKind, Invocation,
     NotificationLevel, PickItem, Plugin, Range,
@@ -14,6 +15,7 @@ pub mod branches;
 pub mod commit;
 pub mod config;
 pub mod git_cli;
+pub mod preview;
 pub mod remote;
 pub mod status;
 pub mod time_fmt;
@@ -30,6 +32,7 @@ pub struct OiGitToolBox {
     status_tracker: StatusTracker,
     autofetch: AutoFetchState,
     pr_tracker: PrTracker,
+    preview: preview::PreviewState,
     last_line_blame: Option<BlameLine>,
     cached_config: Option<Config>,
     cached_zh: Option<bool>,
@@ -405,13 +408,50 @@ impl Plugin for OiGitToolBox {
                 commit::insert_reference_command(ctx, &cfg, zh)?;
             }
             "open-in-remote" => {
-                remote::handle_file_remote_command(ctx, &cfg, false, zh)?;
+                if cfg.remote_preview_in_ide {
+                    preview::open_line_preview(
+                        &mut self.preview,
+                        &mut self.blame_cache,
+                        ctx,
+                        &cfg,
+                        zh,
+                    )?;
+                } else {
+                    remote::handle_file_remote_command(
+                        ctx,
+                        &cfg,
+                        false,
+                        zh,
+                        self.blame_cache.last_active_location(),
+                    )?;
+                }
             }
             "copy-remote-link" => {
-                remote::handle_file_remote_command(ctx, &cfg, true, zh)?;
+                remote::handle_file_remote_command(
+                    ctx,
+                    &cfg,
+                    true,
+                    zh,
+                    self.blame_cache.last_active_location(),
+                )?;
             }
             "open-commit-in-remote" => {
-                blame::open_current_line_commit_in_remote(&mut self.blame_cache, ctx, &cfg, zh)?;
+                if cfg.remote_preview_in_ide {
+                    preview::open_commit_preview(
+                        &mut self.preview,
+                        &mut self.blame_cache,
+                        ctx,
+                        &cfg,
+                        zh,
+                    )?;
+                } else {
+                    blame::open_current_line_commit_in_remote(
+                        &mut self.blame_cache,
+                        ctx,
+                        &cfg,
+                        zh,
+                    )?;
+                }
             }
             "open-pr-url" => {
                 if let Some(url) = arg
@@ -543,4 +583,19 @@ impl InlayHints for OiGitToolBox {
     }
 }
 
-register_plugin!(OiGitToolBox, commit_checks, inlay_hints);
+impl Views for OiGitToolBox {
+    fn render(
+        &mut self,
+        _view: &str,
+        _viewport: Option<Viewport>,
+        _ctx: &Invocation,
+    ) -> Result<View, Error> {
+        Ok(View::message(""))
+    }
+
+    fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+        preview::handle_view_event(&mut self.preview, view, event, ctx)
+    }
+}
+
+register_plugin!(OiGitToolBox, commit_checks, inlay_hints, views);

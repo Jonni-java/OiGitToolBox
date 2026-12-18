@@ -22,6 +22,7 @@
   "OiGitToolBox: Test Issue Rules": "OiGitToolBox: 测试 Issue 匹配规则",
   "OiGitToolBox: Refresh Git Status Decorations": "OiGitToolBox: 刷新 Git 状态装饰",
   "OiGitToolBox: Commit Message Validation": "OiGitToolBox: Commit Message 规范检查",
+  "OiGitToolBox: Remote Preview": "OiGitToolBox: 远程仓库与提交预览",
   "General": "通用设置",
   "Blame & Code Vision": "Blame 与 Code Vision",
   "Auto Fetch & Behind": "自动拉取与落后提醒",
@@ -86,6 +87,7 @@
   "Base branch for merge check (empty = auto)": "合并检测基准分支（留空自动识别）",
   "Protected branch regex patterns": "受保护分支正则白名单",
   "Show Create Pull Request notification after first push": "首次推送新分支后弹出创建 PR 快捷通知",
+  "Open remote links in IDE preview dialog": "在 IDE 内置弹框中预览远程代码行与 Commit（关闭则直接跳转浏览器）",
   "Custom self-hosted Git domain mappings": "自定义自建代码托管域名映射",
   "Hostname": "域名 (Host)",
   "Platform": "平台类型"
