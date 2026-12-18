@@ -3,7 +3,7 @@ use openidea_plugin::inlay_hints::{Document as InlayDocument, InlayHints};
 use openidea_plugin::mock::MockHost;
 use openidea_plugin::{
     BlameLine, CommitDraft, CommitInfo, Error, Event, Plugin, Position, ProcessOutput,
-    Range, RepositoryInfo, RepositoryStatus,
+    Range, RepositoryInfo, RepositoryStatus, StatusMenuEntry,
 };
 
 use openidea_plugin_oi_gittoolbox::blame::INLINE_BLAME_SET_ID;
@@ -603,4 +603,120 @@ fn supports_zero_latency_prepopulated_modes_and_lazy_hover_details() {
     plugin.run_command("cycle-inline-blame-mode", &host.invocation(), None).unwrap();
     let back_single = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/blocks.rs".into())];
     assert_eq!(back_single.len(), 1);
+}
+
+#[test]
+fn persists_blame_mode_and_reflects_selection_in_status_menu() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+    ]);
+    host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+    host.set_vcs_reads(
+        vec![],
+        "/project/src/menu.rs",
+        vec![
+            BlameLine { line: 0, commit: "c1111111".into(), author: "Alice".into(), date: 1_700_000_000, summary: "b1".into() },
+            BlameLine { line: 1, commit: "c1111111".into(), author: "Alice".into(), date: 1_700_000_000, summary: "b1".into() },
+            BlameLine { line: 2, commit: "c2222222".into(), author: "Bob".into(), date: 1_700_000_100, summary: "b2".into() },
+        ],
+        None,
+    );
+    host.open_editor("/project/src/menu.rs", "rust", "l0\nl1\nl2\n", &[(0, 0, 0, 0)]);
+
+    let has_header = |menu: &[StatusMenuEntry], needle: &str| -> bool {
+        menu.iter()
+            .any(|e| matches!(e, StatusMenuEntry::Header(h) if h.contains(needle)))
+    };
+    let radio_selected_arg = |menu: &[StatusMenuEntry]| -> Option<String> {
+        menu.iter().find_map(|e| match e {
+            StatusMenuEntry::Action {
+                label,
+                command,
+                argument: Some(arg),
+                ..
+            } if command == "set-inline-blame-mode" && label.starts_with('●') => Some(arg.clone()),
+            _ => None,
+        })
+    };
+
+    // 1. 首次激活：默认 Current Line，菜单展示当前模式且选中项前缀为 ●
+    let mut plugin1 = OiGitToolBox::default();
+    plugin1.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    let menu1 = host.status_menu(STATUS_BAR_GIT_ID);
+    assert!(has_header(&menu1, "Current: Current Line"));
+    assert_eq!(radio_selected_arg(&menu1).as_deref(), Some("current-line"));
+
+    // 2. 通过状态栏直选命令切换至 commit-blocks
+    plugin1
+        .run_command("set-inline-blame-mode", &host.invocation(), Some("commit-blocks"))
+        .unwrap();
+    let decos_blocks = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())];
+    assert_eq!(decos_blocks.len(), 2);
+    let menu2 = host.status_menu(STATUS_BAR_GIT_ID);
+    assert!(has_header(&menu2, "Current: Commit Blocks"));
+    assert_eq!(radio_selected_arg(&menu2).as_deref(), Some("commit-blocks"));
+
+    // 3. 模拟 IDE 重启：创建全新插件实例并激活，应自动恢复 commit-blocks 而无需重设
+    drop(plugin1);
+    let _ = openidea_plugin::host::clear_decorations(INLINE_BLAME_SET_ID);
+    let mut plugin2 = OiGitToolBox::default();
+    plugin2.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    let menu_restarted = host.status_menu(STATUS_BAR_GIT_ID);
+    assert!(has_header(&menu_restarted, "Current: Commit Blocks"));
+    assert_eq!(radio_selected_arg(&menu_restarted).as_deref(), Some("commit-blocks"));
+
+    plugin2.handle_events(&[Event::FileOpened("/project/src/menu.rs".into())], &host.invocation());
+    let decos_restored = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())];
+    assert_eq!(decos_restored.len(), 2);
+
+    // 4. 切换为关闭状态 off，并验证重启后仍保持关闭
+    plugin2
+        .run_command("set-inline-blame-mode", &host.invocation(), Some("off"))
+        .unwrap();
+    assert!(!host
+        .styled_decorations()
+        .contains_key(&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())));
+    let menu_off = host.status_menu(STATUS_BAR_GIT_ID);
+    assert!(has_header(&menu_off, "Current: Off"));
+    assert_eq!(radio_selected_arg(&menu_off).as_deref(), Some("off"));
+
+    drop(plugin2);
+    let mut plugin3 = OiGitToolBox::default();
+    plugin3.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    plugin3.handle_events(&[Event::FileOpened("/project/src/menu.rs".into())], &host.invocation());
+    assert!(!host
+        .styled_decorations()
+        .contains_key(&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())));
+
+    // 5. 修改其他 Settings（如 inlineBlameShowSubject）不会冲掉持久化的 off 状态；
+    //    显式修改 inlineBlameDisplayMode / inlineBlameEnabled 则同步生效
+    plugin3.handle_events(
+        &[Event::Other {
+            kind: "settings-changed".into(),
+            data: r#"["inlineBlameShowSubject"]"#.into(),
+        }],
+        &host.invocation(),
+    );
+    assert_eq!(radio_selected_arg(&host.status_menu(STATUS_BAR_GIT_ID)).as_deref(), Some("off"));
+
+    host.set_setting("inlineBlameDisplayMode", r#""all-lines""#);
+    plugin3.handle_events(
+        &[Event::Other {
+            kind: "settings-changed".into(),
+            data: r#"["inlineBlameDisplayMode","inlineBlameEnabled"]"#.into(),
+        }],
+        &host.invocation(),
+    );
+    assert_eq!(
+        radio_selected_arg(&host.status_menu(STATUS_BAR_GIT_ID)).as_deref(),
+        Some("all-lines")
+    );
+    assert_eq!(
+        host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())].len(),
+        3
+    );
 }

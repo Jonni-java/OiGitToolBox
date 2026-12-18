@@ -8,13 +8,31 @@ use openidea_plugin::{
 };
 
 use crate::blame::format_status_blame;
-use crate::config::{tr, Config, ProjectViewStyle};
+use crate::config::{tr, Config, InlineBlameDisplayMode, ProjectViewStyle};
 use crate::git_cli::head_tags_if_permitted;
 use crate::time_fmt::now_unix_secs;
 
 pub const PROJECT_TREE_SET_ID: &str = "oigittoolbox.repo-status";
 pub const STATUS_BAR_GIT_ID: &str = "git-status";
 pub const STATUS_BAR_BLAME_ID: &str = "line-blame";
+
+/// 底部状态栏与下拉菜单展示用的当前 Blame 模式快照。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlameStatusSummary {
+    pub mode: InlineBlameDisplayMode,
+    pub inline_enabled: bool,
+}
+
+impl BlameStatusSummary {
+    /// 返回状态栏菜单标题与 tooltip 所需的简短当前状态文案。
+    pub fn label(self, zh: bool) -> &'static str {
+        if !self.inline_enabled {
+            tr(zh, "已关闭", "Off")
+        } else {
+            self.mode.short_label(zh)
+        }
+    }
+}
 
 /// 跟踪打开项目各仓库的最新状态，用于关闭项目时提醒以及 Behind 检测。
 #[derive(Default)]
@@ -112,13 +130,30 @@ pub fn format_project_note(
     truncate_utf8(&note, 200)
 }
 
-/// 构建状态栏菜单项。
-pub fn build_status_menu(auto_fetch_paused: bool, zh: bool) -> Vec<StatusMenuEntry> {
+fn mode_radio_entry(selected: bool, label: &str, desc: &str, arg: &str) -> StatusMenuEntry {
+    let prefix = if selected { "●" } else { "○" };
+    StatusMenuEntry::action(format!("{prefix} {label}"), "set-inline-blame-mode")
+        .with_description(desc)
+        .with_argument(arg)
+}
+
+/// 构建状态栏菜单项（含当前 Blame 模式提示与单选直选分组）。
+pub fn build_status_menu(
+    auto_fetch_paused: bool,
+    blame_status: BlameStatusSummary,
+    zh: bool,
+) -> Vec<StatusMenuEntry> {
     let toggle_fetch_label = if auto_fetch_paused {
         tr(zh, "▶ 恢复自动 Fetch", "▶ Resume Auto Fetch")
     } else {
         tr(zh, "⏸ 暂停自动 Fetch", "⏸ Pause Auto Fetch")
     };
+    let blame_header = if zh {
+        format!("Blame 模式（当前：{}）", blame_status.label(true))
+    } else {
+        format!("Blame Mode (Current: {})", blame_status.label(false))
+    };
+
     vec![
         StatusMenuEntry::Header(tr(zh, "同步与状态", "Sync & Status").into()),
         StatusMenuEntry::action(tr(zh, "↻ 立即执行 Fetch", "↻ Fetch Now"), "fetch-now"),
@@ -138,9 +173,32 @@ pub fn build_status_menu(auto_fetch_paused: bool, zh: bool) -> Vec<StatusMenuEnt
         StatusMenuEntry::action(tr(zh, "🔗 复制远程仓库链接", "🔗 Copy Remote Repository Link"), "copy-remote-link"),
         StatusMenuEntry::action(tr(zh, "📋 从剪贴板链接跳转本地", "📋 Navigate from Clipboard URL"), "navigate-from-clipboard"),
         StatusMenuEntry::Separator,
-        StatusMenuEntry::Header(tr(zh, "Blame 视图", "Blame Display").into()),
-        StatusMenuEntry::action(tr(zh, "👁 切换行尾 Inline Blame", "👁 Toggle Inline Blame"), "toggle-inline-blame"),
-        StatusMenuEntry::action(tr(zh, "🔄 切换 Inline Blame 模式", "🔄 Cycle Blame Display Mode"), "cycle-inline-blame-mode"),
+        StatusMenuEntry::Header(blame_header),
+        mode_radio_entry(
+            blame_status.inline_enabled && blame_status.mode == InlineBlameDisplayMode::CurrentLine,
+            InlineBlameDisplayMode::CurrentLine.short_label(zh),
+            tr(zh, "随光标移动更新单行", "Active line only"),
+            InlineBlameDisplayMode::CurrentLine.as_str(),
+        ),
+        mode_radio_entry(
+            blame_status.inline_enabled && blame_status.mode == InlineBlameDisplayMode::CommitBlocks,
+            InlineBlameDisplayMode::CommitBlocks.short_label(zh),
+            tr(zh, "打开即铺每段首行，切行零延迟", "Pre-rendered block headers"),
+            InlineBlameDisplayMode::CommitBlocks.as_str(),
+        ),
+        mode_radio_entry(
+            blame_status.inline_enabled && blame_status.mode == InlineBlameDisplayMode::AllLines,
+            InlineBlameDisplayMode::AllLines.short_label(zh),
+            tr(zh, "打开即铺全文件行尾，切行零延迟", "Pre-rendered on all lines"),
+            InlineBlameDisplayMode::AllLines.as_str(),
+        ),
+        mode_radio_entry(
+            !blame_status.inline_enabled,
+            tr(zh, "关闭行尾 Inline Blame", "Off (Hide Inline Blame)"),
+            tr(zh, "隐藏行尾注释（保留状态栏）", "Hide editor inline annotations"),
+            "off",
+        ),
+        StatusMenuEntry::Separator,
         StatusMenuEntry::action(tr(zh, "ℹ 查看当前行 Blame 详情", "ℹ Show Line Blame Details"), "show-blame-details"),
     ]
 }
@@ -151,6 +209,7 @@ pub fn refresh_project_status_ui(
     project: &Project,
     cfg: &Config,
     auto_fetch_paused: bool,
+    blame_status: BlameStatusSummary,
     current_blame: Option<&BlameLine>,
     zh: bool,
 ) {
@@ -188,7 +247,7 @@ pub fn refresh_project_status_ui(
                 };
                 // 主仓库直接用已有 status，多根情况下主根用 st，其他根复用根名提示
                 let note = format_project_note(st, tags.as_deref(), cfg, zh);
-                let tooltip = format_status_tooltip(st, tags.as_deref(), zh);
+                let tooltip = format_status_tooltip(st, tags.as_deref(), None, zh);
                 let _ = host::set_file_note(&root, PROJECT_TREE_SET_ID, &note, Some(&tooltip));
             }
         } else {
@@ -202,36 +261,84 @@ pub fn refresh_project_status_ui(
     if cfg.status_bar_enabled
         && let Some(ref st) = status
     {
-        let text = format_status_bar_text(st);
-        let tooltip = format_status_tooltip(st, None, zh);
-        let item = StatusItem {
-            text,
-            tooltip: Some(tooltip),
-            command: Some("refresh-status".into()),
-        };
-        let menu = build_status_menu(auto_fetch_paused, zh);
-        if host::set_window_status_item_menu(STATUS_BAR_GIT_ID, &item, &menu).is_err() {
-            host::set_status_item(STATUS_BAR_GIT_ID, &item);
-        }
+        apply_git_status_menu_item(st, auto_fetch_paused, blame_status, zh);
     } else {
         let _ = host::remove_window_status_item(STATUS_BAR_GIT_ID);
     }
 
     // 3. 状态栏当前行 Blame
-    update_status_bar_blame(current_blame, cfg, zh);
+    update_status_bar_blame(current_blame, blame_status, cfg, zh);
+}
+
+/// 轻量刷新底部状态栏 Git 菜单与 tooltip（不重绘 Project View 树装饰、不拉 git tag），
+/// 用于切换 Blame 模式后即时同步单选勾选标记。
+pub fn refresh_git_status_menu(
+    tracker: &StatusTracker,
+    project: &Project,
+    cfg: &Config,
+    auto_fetch_paused: bool,
+    blame_status: BlameStatusSummary,
+    zh: bool,
+) {
+    if !cfg.enabled || !cfg.status_bar_enabled {
+        let _ = host::remove_window_status_item(STATUS_BAR_GIT_ID);
+        return;
+    }
+    let cached_status = project
+        .root()
+        .ok()
+        .and_then(|root| tracker.last_status_by_project_root.get(&root).cloned())
+        .or_else(|| project.vcs_status().ok().flatten());
+    if let Some(ref st) = cached_status {
+        apply_git_status_menu_item(st, auto_fetch_paused, blame_status, zh);
+    }
+}
+
+fn apply_git_status_menu_item(
+    st: &RepositoryStatus,
+    auto_fetch_paused: bool,
+    blame_status: BlameStatusSummary,
+    zh: bool,
+) {
+    let text = format_status_bar_text(st);
+    let tooltip = format_status_tooltip(st, None, Some(blame_status), zh);
+    let item = StatusItem {
+        text,
+        tooltip: Some(tooltip),
+        command: Some("refresh-status".into()),
+    };
+    let menu = build_status_menu(auto_fetch_paused, blame_status, zh);
+    if host::set_window_status_item_menu(STATUS_BAR_GIT_ID, &item, &menu).is_err() {
+        host::set_status_item(STATUS_BAR_GIT_ID, &item);
+    }
 }
 
 /// 仅刷新底部状态栏的当前行 Blame 文本，不触发仓库状态查询或 Project View 重绘。
-pub fn update_status_bar_blame(current_blame: Option<&BlameLine>, cfg: &Config, zh: bool) {
+pub fn update_status_bar_blame(
+    current_blame: Option<&BlameLine>,
+    blame_status: BlameStatusSummary,
+    cfg: &Config,
+    zh: bool,
+) {
     if cfg.enabled
         && cfg.status_bar_blame_enabled
         && let Some(blame) = current_blame
     {
         let now = now_unix_secs();
         let text = format_status_blame(blame, cfg, now, zh);
+        let mode_line = format!(
+            "{}: {}",
+            tr(zh, "当前 Blame 模式", "Blame mode"),
+            blame_status.label(zh)
+        );
+        let tooltip = if blame.summary.trim().is_empty() {
+            mode_line
+        } else {
+            format!("{}\n{mode_line}", blame.summary.trim())
+        };
         let item = StatusItem {
             text,
-            tooltip: Some(blame.summary.clone()),
+            tooltip: Some(tooltip),
             command: Some("show-blame-details".into()),
         };
         if host::set_window_status_item(STATUS_BAR_BLAME_ID, &item).is_err() {
@@ -265,6 +372,7 @@ pub fn format_status_bar_text(st: &RepositoryStatus) -> String {
 fn format_status_tooltip(
     st: &RepositoryStatus,
     tags: Option<&[String]>,
+    blame_status: Option<BlameStatusSummary>,
     zh: bool,
 ) -> String {
     let branch = st.branch.as_deref().unwrap_or("DETACHED HEAD");
@@ -289,6 +397,13 @@ fn format_status_tooltip(
         && !t.is_empty()
     {
         lines.push(format!("Tags: {}", t.join(", ")));
+    }
+    if let Some(status) = blame_status {
+        lines.push(format!(
+            "{}: {}",
+            tr(zh, "Inline Blame 模式", "Inline Blame mode"),
+            status.label(zh)
+        ));
     }
     lines.join("\n")
 }

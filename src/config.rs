@@ -53,10 +53,25 @@ pub enum InlineBlameDisplayMode {
 
 impl InlineBlameDisplayMode {
     pub fn from_str(s: &str) -> Self {
+        Self::parse(s).unwrap_or(Self::CurrentLine)
+    }
+
+    /// 精确解析配置或命令参数中的显示模式字符串，无法识别时返回 `None`。
+    pub fn parse(s: &str) -> Option<Self> {
         match s.trim() {
-            "commit-blocks" => Self::CommitBlocks,
-            "all-lines" => Self::AllLines,
-            _ => Self::CurrentLine,
+            "current-line" => Some(Self::CurrentLine),
+            "commit-blocks" => Some(Self::CommitBlocks),
+            "all-lines" => Some(Self::AllLines),
+            _ => None,
+        }
+    }
+
+    /// 返回与 Settings schema 及持久化存储对齐的模式标识字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CurrentLine => "current-line",
+            Self::CommitBlocks => "commit-blocks",
+            Self::AllLines => "all-lines",
         }
     }
 
@@ -73,6 +88,15 @@ impl InlineBlameDisplayMode {
             Self::CurrentLine => tr(zh, "仅当前行 (Current Line)", "Current Line"),
             Self::CommitBlocks => tr(zh, "提交块首行 0ms (Commit Blocks)", "Commit Blocks (0ms)"),
             Self::AllLines => tr(zh, "全行预铺 0ms (All Lines)", "All Lines (0ms)"),
+        }
+    }
+
+    /// 用于状态栏菜单标题与 tooltip 展示的紧凑模式名称。
+    pub fn short_label(self, zh: bool) -> &'static str {
+        match self {
+            Self::CurrentLine => tr(zh, "仅当前行", "Current Line"),
+            Self::CommitBlocks => tr(zh, "提交块首行 0ms", "Commit Blocks (0ms)"),
+            Self::AllLines => tr(zh, "全行预铺 0ms", "All Lines (0ms)"),
         }
     }
 }

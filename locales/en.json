@@ -4,6 +4,7 @@
   "OiGitToolBox: Toggle Auto Fetch": "OiGitToolBox: Toggle Auto Fetch",
   "OiGitToolBox: Toggle Inline Blame": "OiGitToolBox: Toggle Inline Blame",
   "OiGitToolBox: Cycle Inline Blame Display Mode": "OiGitToolBox: Cycle Inline Blame Display Mode",
+  "OiGitToolBox: Set Inline Blame Display Mode": "OiGitToolBox: Set Inline Blame Display Mode",
   "OiGitToolBox: Show Line Blame Details": "OiGitToolBox: Show Line Blame Details",
   "OiGitToolBox: Copy Current Line Commit Hash": "OiGitToolBox: Copy Current Line Commit Hash",
   "OiGitToolBox: Show Current Line Commit Changes": "OiGitToolBox: Show Current Line Commit Changes",

@@ -4,7 +4,7 @@ use openidea_plugin::commit::{CommitChecks, CommitProblem};
 use openidea_plugin::inlay_hints::{Document as InlayDocument, InlayHint, InlayHints};
 use openidea_plugin::{
     host, register_plugin, BlameLine, CommitDraft, Context, Error, Event, EventKind, Invocation,
-    NotificationLevel, Plugin, Range,
+    NotificationLevel, PickItem, Plugin, Range,
 };
 use serde::Deserialize;
 
@@ -20,7 +20,7 @@ pub mod time_fmt;
 
 use autofetch::AutoFetchState;
 use blame::{BlameCache, BlameUpdate};
-use config::{is_zh_locale, tr, Config};
+use config::{is_zh_locale, tr, Config, InlineBlameDisplayMode};
 use remote::PrTracker;
 use status::StatusTracker;
 
@@ -62,6 +62,13 @@ impl OiGitToolBox {
         (cfg, zh)
     }
 
+    fn current_blame_status(&self, cfg: &Config) -> status::BlameStatusSummary {
+        status::BlameStatusSummary {
+            mode: self.blame_cache.effective_mode(cfg),
+            inline_enabled: self.blame_cache.is_inline_effectively_enabled(cfg),
+        }
+    }
+
     fn refresh_current_window(&mut self, ctx: &Invocation, cfg: &Config, zh: bool) {
         let Some(project) = ctx.project() else {
             return;
@@ -76,14 +83,112 @@ impl OiGitToolBox {
 
         self.refresh_editor_blame_only(ctx, cfg, zh, true);
 
+        let blame_status = self.current_blame_status(cfg);
         status::refresh_project_status_ui(
             &mut self.status_tracker,
             &project,
             cfg,
             self.autofetch.runtime_paused,
+            blame_status,
             self.last_line_blame.as_ref(),
             zh,
         );
+    }
+
+    /// 切换 Blame 模式或开关后，同步刷新行内装饰、状态栏菜单勾选状态及状态栏 Blame tooltip。
+    fn refresh_blame_ui_and_menu(&mut self, ctx: &Invocation, cfg: &Config, zh: bool) {
+        self.refresh_editor_blame_only(ctx, cfg, zh, true);
+        let blame_status = self.current_blame_status(cfg);
+        if let Some(project) = ctx.project() {
+            status::refresh_git_status_menu(
+                &self.status_tracker,
+                &project,
+                cfg,
+                self.autofetch.runtime_paused,
+                blame_status,
+                zh,
+            );
+        }
+        status::update_status_bar_blame(self.last_line_blame.as_ref(), blame_status, cfg, zh);
+    }
+
+    /// 直接设置并持久化行尾 Inline Blame 模式；无参数时弹出单选面板供用户选择。
+    fn handle_set_inline_blame_mode(
+        &mut self,
+        ctx: &Invocation,
+        arg: Option<&str>,
+        cfg: &Config,
+        zh: bool,
+    ) -> Result<(), Error> {
+        let current = self.current_blame_status(cfg);
+        let chosen = match arg.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => raw.to_string(),
+            None => {
+                let options = [
+                    (
+                        current.inline_enabled && current.mode == InlineBlameDisplayMode::CurrentLine,
+                        InlineBlameDisplayMode::CurrentLine.as_str(),
+                        InlineBlameDisplayMode::CurrentLine.short_label(zh),
+                        tr(zh, "随光标移动更新单行", "Active line only"),
+                    ),
+                    (
+                        current.inline_enabled && current.mode == InlineBlameDisplayMode::CommitBlocks,
+                        InlineBlameDisplayMode::CommitBlocks.as_str(),
+                        InlineBlameDisplayMode::CommitBlocks.short_label(zh),
+                        tr(zh, "打开即铺每段首行，切行零延迟", "Pre-rendered block headers"),
+                    ),
+                    (
+                        current.inline_enabled && current.mode == InlineBlameDisplayMode::AllLines,
+                        InlineBlameDisplayMode::AllLines.as_str(),
+                        InlineBlameDisplayMode::AllLines.short_label(zh),
+                        tr(zh, "打开即铺全文件行尾，切行零延迟", "Pre-rendered on all lines"),
+                    ),
+                    (
+                        !current.inline_enabled,
+                        "off",
+                        tr(zh, "关闭行尾 Inline Blame", "Off (Hide Inline Blame)"),
+                        tr(zh, "隐藏行尾注释（保留状态栏）", "Hide editor inline annotations"),
+                    ),
+                ];
+                let items: Vec<PickItem> = options
+                    .iter()
+                    .map(|(selected, id, label, desc)| {
+                        let prefix = if *selected { "●" } else { "○" };
+                        PickItem::new(*id, &format!("{prefix} {label}")).description(*desc)
+                    })
+                    .collect();
+                let title = if zh {
+                    format!("选择 Inline Blame 模式（当前：{}）", current.label(true))
+                } else {
+                    format!("Select Inline Blame Mode (Current: {})", current.label(false))
+                };
+                let Some(picked) = host::pick(&title, &items)? else {
+                    return Ok(());
+                };
+                picked
+            }
+        };
+
+        if chosen == "off" {
+            self.blame_cache.set_inline_hidden(true);
+        } else if let Some(mode) = InlineBlameDisplayMode::parse(&chosen) {
+            self.blame_cache.set_display_mode(mode);
+        } else {
+            return Ok(());
+        }
+
+        self.refresh_blame_ui_and_menu(ctx, cfg, zh);
+        let updated = self.current_blame_status(cfg);
+        host::notify(
+            NotificationLevel::Info,
+            "OiGitToolBox",
+            &format!(
+                "{}: {}",
+                tr(zh, "已保存 Inline Blame 模式", "Inline Blame mode saved"),
+                updated.label(zh)
+            ),
+        );
+        Ok(())
     }
 
     /// 仅刷新当前编辑器行尾 Blame 与状态栏 Blame 项，不触发仓库状态与外部 git 进程。
@@ -120,7 +225,12 @@ impl OiGitToolBox {
             zh,
         ) {
             self.last_line_blame = blame;
-            status::update_status_bar_blame(self.last_line_blame.as_ref(), cfg, zh);
+            status::update_status_bar_blame(
+                self.last_line_blame.as_ref(),
+                self.current_blame_status(cfg),
+                cfg,
+                zh,
+            );
         }
     }
 
@@ -154,7 +264,12 @@ impl OiGitToolBox {
         ) {
             BlameUpdate::Updated(blame) => {
                 self.last_line_blame = blame;
-                status::update_status_bar_blame(self.last_line_blame.as_ref(), cfg, zh);
+                status::update_status_bar_blame(
+                    self.last_line_blame.as_ref(),
+                    self.current_blame_status(cfg),
+                    cfg,
+                    zh,
+                );
             }
             BlameUpdate::CaretRenderedOnly | BlameUpdate::Unchanged => {}
         }
@@ -178,6 +293,8 @@ impl Plugin for OiGitToolBox {
         }
 
         let (cfg, zh) = self.reload_config();
+        self.blame_cache.load_persisted_preferences();
+        let blame_status = self.current_blame_status(&cfg);
         if let Ok(projects) = host::projects() {
             for project in projects {
                 if let Ok(Some(st)) = project.vcs_status() {
@@ -191,6 +308,7 @@ impl Plugin for OiGitToolBox {
                     &project,
                     &cfg,
                     self.autofetch.runtime_paused,
+                    blame_status,
                     None,
                     zh,
                 );
@@ -241,28 +359,33 @@ impl Plugin for OiGitToolBox {
                 self.refresh_current_window(ctx, &cfg, zh);
             }
             "toggle-inline-blame" => {
-                self.blame_cache.runtime_inline_hidden = !self.blame_cache.runtime_inline_hidden;
-                self.blame_cache.clear_rendered_state();
-                self.refresh_editor_blame_only(ctx, &cfg, zh, true);
+                let next_hidden = !self.blame_cache.runtime_inline_hidden;
+                self.blame_cache.set_inline_hidden(next_hidden);
+                self.refresh_blame_ui_and_menu(ctx, &cfg, zh);
             }
             "cycle-inline-blame-mode" => {
                 let next_mode = self.blame_cache.effective_mode(&cfg).next();
-                self.blame_cache.runtime_mode_override = Some(next_mode);
-                self.blame_cache.runtime_inline_hidden = false;
-                self.blame_cache.clear_rendered_state();
-                self.refresh_editor_blame_only(ctx, &cfg, zh, true);
+                self.blame_cache.set_display_mode(next_mode);
+                self.refresh_blame_ui_and_menu(ctx, &cfg, zh);
                 host::notify(
                     NotificationLevel::Info,
                     "OiGitToolBox",
                     &format!(
                         "{}: {}",
-                        tr(zh, "Inline Blame 模式已切换为", "Inline Blame mode"),
+                        tr(zh, "已保存 Inline Blame 模式", "Inline Blame mode saved"),
                         next_mode.label(zh)
                     ),
                 );
             }
+            "set-inline-blame-mode" => {
+                self.handle_set_inline_blame_mode(ctx, arg, &cfg, zh)?;
+            }
             "show-blame-details" => {
+                let prev_hidden = self.blame_cache.runtime_inline_hidden;
                 blame::show_blame_details(&mut self.blame_cache, ctx, &cfg, zh)?;
+                if self.blame_cache.runtime_inline_hidden != prev_hidden {
+                    self.refresh_blame_ui_and_menu(ctx, &cfg, zh);
+                }
             }
             "copy-line-commit-hash" => {
                 blame::copy_line_commit_hash(&mut self.blame_cache, ctx, zh)?;
@@ -372,9 +495,18 @@ impl Plugin for OiGitToolBox {
                 Event::Scheduled => {
                     self.autofetch.on_scheduled(&cfg, zh);
                 }
-                Event::Other { kind, .. } if kind == EventKind::SettingsChanged.name() => {
+                Event::Other { kind, data } if kind == EventKind::SettingsChanged.name() => {
+                    // 仅当 Settings 中显式修改了 Blame 模式或总开关时，才清除菜单持久化覆盖，
+                    // 避免调整其他配置项时冲掉用户在状态栏菜单保存的模式。
+                    if let Ok(changed_keys) = serde_json::from_str::<Vec<String>>(data) {
+                        if changed_keys.iter().any(|k| k == "inlineBlameDisplayMode") {
+                            self.blame_cache.clear_persisted_mode_override();
+                        }
+                        if changed_keys.iter().any(|k| k == "inlineBlameEnabled") {
+                            self.blame_cache.clear_persisted_hidden_override();
+                        }
+                    }
                     (cfg, zh) = self.reload_config();
-                    self.blame_cache.runtime_mode_override = None;
                     self.blame_cache.invalidate_all();
                     self.refresh_current_window(ctx, &cfg, zh);
                 }

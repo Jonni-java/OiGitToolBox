@@ -17,6 +17,8 @@ use crate::remote::{resolve_primary_remote, RemoteRepo};
 use crate::time_fmt::{format_datetime, format_iso_date, format_relative, now_unix_secs};
 
 pub const INLINE_BLAME_SET_ID: &str = "oigittoolbox.inline-blame";
+pub const STORAGE_BLAME_MODE_KEY: &str = "inline_blame.display_mode";
+pub const STORAGE_BLAME_HIDDEN_KEY: &str = "inline_blame.hidden";
 const MAX_CACHED_FILES: usize = 64;
 const MAX_PREPOPULATED_DECORATIONS: usize = 10_000;
 const UNCOMMITTED_HASH_PREFIX: &str = "00000000";
@@ -69,6 +71,55 @@ impl BlameCache {
     pub fn effective_mode(&self, cfg: &Config) -> InlineBlameDisplayMode {
         self.runtime_mode_override
             .unwrap_or(cfg.inline_blame_display_mode)
+    }
+
+    /// 判断当前行尾 Inline Blame 在结合全局配置与持久化隐藏开关后是否实际处于启用状态。
+    pub fn is_inline_effectively_enabled(&self, cfg: &Config) -> bool {
+        cfg.enabled && cfg.inline_blame_enabled && !self.runtime_inline_hidden
+    }
+
+    /// 从 `host::storage` 加载上次持久化的显示模式与行尾开关状态，避免重启后重新设置。
+    pub fn load_persisted_preferences(&mut self) {
+        if let Ok(Some(raw)) = host::storage::get(STORAGE_BLAME_MODE_KEY)
+            && let Some(mode) = InlineBlameDisplayMode::parse(&raw)
+        {
+            self.runtime_mode_override = Some(mode);
+        }
+        if let Ok(Some(raw)) = host::storage::get(STORAGE_BLAME_HIDDEN_KEY) {
+            match raw.trim() {
+                "true" => self.runtime_inline_hidden = true,
+                "false" => self.runtime_inline_hidden = false,
+                _ => {}
+            }
+        }
+    }
+
+    /// 切换并持久化 Inline Blame 显示模式，同时自动开启行尾展示。
+    pub fn set_display_mode(&mut self, mode: InlineBlameDisplayMode) {
+        self.runtime_mode_override = Some(mode);
+        self.runtime_inline_hidden = false;
+        let _ = host::storage::set(STORAGE_BLAME_MODE_KEY, mode.as_str());
+        let _ = host::storage::set(STORAGE_BLAME_HIDDEN_KEY, "false");
+        self.clear_rendered_state();
+    }
+
+    /// 设置并持久化行尾 Inline Blame 的显示/隐藏状态。
+    pub fn set_inline_hidden(&mut self, hidden: bool) {
+        self.runtime_inline_hidden = hidden;
+        let _ = host::storage::set(STORAGE_BLAME_HIDDEN_KEY, if hidden { "true" } else { "false" });
+        self.clear_rendered_state();
+    }
+
+    /// 清除持久化的模式覆盖，使 Settings 页修改的默认显示模式立即生效。
+    pub fn clear_persisted_mode_override(&mut self) {
+        self.runtime_mode_override = None;
+        let _ = host::storage::delete(STORAGE_BLAME_MODE_KEY);
+    }
+
+    /// 清除持久化的隐藏开关覆盖，使 Settings 页修改的启用开关立即生效。
+    pub fn clear_persisted_hidden_override(&mut self) {
+        self.runtime_inline_hidden = false;
+        let _ = host::storage::delete(STORAGE_BLAME_HIDDEN_KEY);
     }
 
     pub fn invalidate_all(&mut self) {
@@ -859,8 +910,7 @@ pub fn show_blame_details(
         "open-commit" => open_commit_remote(&project, &path, &blame.commit, cfg, zh),
         "open-line" => crate::remote::handle_file_remote_command(ctx, cfg, false, zh),
         "toggle-inline" => {
-            cache.runtime_inline_hidden = !cache.runtime_inline_hidden;
-            cache.clear_rendered_state();
+            cache.set_inline_hidden(!cache.runtime_inline_hidden);
             if let Ok(doc) = editor.document() {
                 let _ = update_editor_blame(
                     cache,

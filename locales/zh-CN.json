@@ -4,6 +4,7 @@
   "OiGitToolBox: Toggle Auto Fetch": "OiGitToolBox: 开启/暂停自动 Fetch",
   "OiGitToolBox: Toggle Inline Blame": "OiGitToolBox: 显示/隐藏行尾 Inline Blame",
   "OiGitToolBox: Cycle Inline Blame Display Mode": "OiGitToolBox: 切换 Inline Blame 显示模式",
+  "OiGitToolBox: Set Inline Blame Display Mode": "OiGitToolBox: 设置 Inline Blame 显示模式",
   "OiGitToolBox: Show Line Blame Details": "OiGitToolBox: 查看当前行 Blame 详情",
   "OiGitToolBox: Copy Current Line Commit Hash": "OiGitToolBox: 复制当前行 Commit Hash",
   "OiGitToolBox: Show Current Line Commit Changes": "OiGitToolBox: 查看当前行提交的变更文件",
