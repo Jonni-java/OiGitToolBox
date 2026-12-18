@@ -512,3 +512,95 @@ fn caret_moved_uses_cache_immediately_without_spawning_git_process() {
     assert!(items_after[0].after.as_deref().unwrap().contains("Bob"));
     assert!(!items_after[0].after.as_deref().unwrap().contains("second line"));
 }
+
+#[test]
+fn supports_zero_latency_prepopulated_modes_and_lazy_hover_details() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+    ]);
+    host.set_setting("inlineBlameHideOnBlankLine", "true");
+    host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+    host.set_vcs_reads(
+        vec![CommitInfo {
+            id: "c1111111".into(),
+            short_id: "c111111".into(),
+            author: "Alice".into(),
+            author_email: "alice@suncall.net".into(),
+            date: 1_700_000_000,
+            subject: "init block 1".into(),
+            body: "Full commit body loaded lazily on settle".into(),
+            parents: vec![],
+        }],
+        "/project/src/blocks.rs",
+        vec![
+            BlameLine { line: 0, commit: "c1111111".into(), author: "Alice".into(), date: 1_700_000_000, summary: "init block 1".into() },
+            BlameLine { line: 1, commit: "c1111111".into(), author: "Alice".into(), date: 1_700_000_000, summary: "init block 1".into() },
+            BlameLine { line: 2, commit: "c1111111".into(), author: "Alice".into(), date: 1_700_000_000, summary: "init block 1".into() },
+            BlameLine { line: 3, commit: "c2222222".into(), author: "Bob".into(), date: 1_700_000_100, summary: "init block 2".into() },
+            BlameLine { line: 4, commit: "c2222222".into(), author: "Bob".into(), date: 1_700_000_100, summary: "init block 2".into() },
+        ],
+        None,
+    );
+    host.open_editor(
+        "/project/src/blocks.rs",
+        "rust",
+        "line0\nline1\n   \nline3\nline4\n",
+        &[(0, 0, 0, 0)],
+    );
+
+    let mut plugin = OiGitToolBox::default();
+    plugin.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    plugin.handle_events(&[Event::FileOpened("/project/src/blocks.rs".into())], &host.invocation());
+
+    // 1. CurrentLine 首次预热不拉正文（快速）；settled=true 后惰性加载完整正文
+    let before_settle = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/blocks.rs".into())];
+    assert!(!before_settle[0].markdown_hover.as_deref().unwrap().contains("Full commit body"));
+
+    plugin.handle_events(
+        &[Event::Other {
+            kind: "caret-moved".into(),
+            data: r#"{"path":"/project/src/blocks.rs","line":0,"col":1,"settled":true}"#.into(),
+        }],
+        &host.invocation(),
+    );
+    let after_settle = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/blocks.rs".into())];
+    assert!(after_settle[0].markdown_hover.as_deref().unwrap().contains("Full commit body"));
+
+    // 2. 切换至 CommitBlocks 模式（0ms 预铺）：仅在连续 commit 块首行（line 0 和 line 3）生成 2 条装饰
+    plugin.run_command("cycle-inline-blame-mode", &host.invocation(), None).unwrap();
+    let block_decos = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/blocks.rs".into())];
+    assert_eq!(block_decos.len(), 2);
+    assert_eq!(block_decos[0].range.start.line, 0);
+    assert_eq!(block_decos[1].range.start.line, 3);
+
+    // 预铺模式下 CaretMoved(settled=true) 只更新状态栏，不破坏编辑器全量装饰
+    plugin.handle_events(
+        &[Event::Other {
+            kind: "caret-moved".into(),
+            data: r#"{"path":"/project/src/blocks.rs","line":4,"col":0,"settled":true}"#.into(),
+        }],
+        &host.invocation(),
+    );
+    assert_eq!(
+        host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/blocks.rs".into())].len(),
+        2
+    );
+
+    // 3. 切换至 AllLines 模式（0ms 全行预铺）：跳过空白行 2，共 4 条装饰
+    plugin.run_command("cycle-inline-blame-mode", &host.invocation(), None).unwrap();
+    let all_decos = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/blocks.rs".into())];
+    assert_eq!(all_decos.len(), 4);
+    assert_eq!(
+        all_decos.iter().map(|d| d.range.start.line).collect::<Vec<_>>(),
+        vec![0, 1, 3, 4]
+    );
+
+    // 4. 再切换回 CurrentLine 模式：恢复单行装饰
+    plugin.run_command("cycle-inline-blame-mode", &host.invocation(), None).unwrap();
+    let back_single = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/blocks.rs".into())];
+    assert_eq!(back_single.len(), 1);
+}

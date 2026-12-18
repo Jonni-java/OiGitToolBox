@@ -45,10 +45,10 @@ struct CaretMovedPayload {
 
 impl OiGitToolBox {
     fn get_config(&mut self) -> (Config, bool) {
-        let cfg = self
-            .cached_config
-            .get_or_insert_with(Config::load)
-            .clone();
+        if self.cached_config.is_none() {
+            return self.reload_config();
+        }
+        let cfg = self.cached_config.clone().unwrap_or_default();
         let zh = *self.cached_zh.get_or_insert_with(is_zh_locale);
         (cfg, zh)
     }
@@ -56,6 +56,7 @@ impl OiGitToolBox {
     fn reload_config(&mut self) -> (Config, bool) {
         let cfg = Config::load();
         let zh = is_zh_locale();
+        self.blame_cache.set_issue_rules(&cfg.issue_rules);
         self.cached_config = Some(cfg.clone());
         self.cached_zh = Some(zh);
         (cfg, zh)
@@ -135,28 +136,27 @@ impl OiGitToolBox {
         let Some(project) = ctx.project() else {
             return;
         };
-        let Some(editor) = ctx.editor() else {
-            return;
-        };
-        if editor.path() != path {
+        let editor = ctx.editor();
+        if let Some(ref ed) = editor
+            && ed.path() != path
+        {
             return;
         }
-        let Ok(doc) = editor.document() else {
-            return;
-        };
-        if let BlameUpdate::Updated(blame) = blame::update_editor_blame(
+        match blame::update_caret_blame_fast(
             &mut self.blame_cache,
             &project,
+            editor.as_ref(),
             path,
-            &doc.text,
-            doc.version,
             line0,
             settled,
             cfg,
             zh,
         ) {
-            self.last_line_blame = blame;
-            status::update_status_bar_blame(self.last_line_blame.as_ref(), cfg, zh);
+            BlameUpdate::Updated(blame) => {
+                self.last_line_blame = blame;
+                status::update_status_bar_blame(self.last_line_blame.as_ref(), cfg, zh);
+            }
+            BlameUpdate::CaretRenderedOnly | BlameUpdate::Unchanged => {}
         }
     }
 }
@@ -244,6 +244,22 @@ impl Plugin for OiGitToolBox {
                 self.blame_cache.runtime_inline_hidden = !self.blame_cache.runtime_inline_hidden;
                 self.blame_cache.clear_rendered_state();
                 self.refresh_editor_blame_only(ctx, &cfg, zh, true);
+            }
+            "cycle-inline-blame-mode" => {
+                let next_mode = self.blame_cache.effective_mode(&cfg).next();
+                self.blame_cache.runtime_mode_override = Some(next_mode);
+                self.blame_cache.runtime_inline_hidden = false;
+                self.blame_cache.clear_rendered_state();
+                self.refresh_editor_blame_only(ctx, &cfg, zh, true);
+                host::notify(
+                    NotificationLevel::Info,
+                    "OiGitToolBox",
+                    &format!(
+                        "{}: {}",
+                        tr(zh, "Inline Blame 模式已切换为", "Inline Blame mode"),
+                        next_mode.label(zh)
+                    ),
+                );
             }
             "show-blame-details" => {
                 blame::show_blame_details(&mut self.blame_cache, ctx, &cfg, zh)?;
@@ -358,6 +374,7 @@ impl Plugin for OiGitToolBox {
                 }
                 Event::Other { kind, .. } if kind == EventKind::SettingsChanged.name() => {
                     (cfg, zh) = self.reload_config();
+                    self.blame_cache.runtime_mode_override = None;
                     self.blame_cache.invalidate_all();
                     self.refresh_current_window(ctx, &cfg, zh);
                 }

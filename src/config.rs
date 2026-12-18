@@ -44,6 +44,39 @@ pub enum GitmojiFormat {
     Markdown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InlineBlameDisplayMode {
+    CurrentLine,
+    CommitBlocks,
+    AllLines,
+}
+
+impl InlineBlameDisplayMode {
+    pub fn from_str(s: &str) -> Self {
+        match s.trim() {
+            "commit-blocks" => Self::CommitBlocks,
+            "all-lines" => Self::AllLines,
+            _ => Self::CurrentLine,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::CurrentLine => Self::CommitBlocks,
+            Self::CommitBlocks => Self::AllLines,
+            Self::AllLines => Self::CurrentLine,
+        }
+    }
+
+    pub fn label(self, zh: bool) -> &'static str {
+        match self {
+            Self::CurrentLine => tr(zh, "仅当前行 (Current Line)", "Current Line"),
+            Self::CommitBlocks => tr(zh, "提交块首行 0ms (Commit Blocks)", "Commit Blocks (0ms)"),
+            Self::AllLines => tr(zh, "全行预铺 0ms (All Lines)", "All Lines (0ms)"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostingPlatform {
     GitHub,
@@ -111,6 +144,7 @@ pub struct Config {
     pub pending_changes_on_close: bool,
 
     pub inline_blame_enabled: bool,
+    pub inline_blame_display_mode: InlineBlameDisplayMode,
     pub inline_blame_hide_on_blank_line: bool,
     pub inline_blame_show_subject: bool,
     pub inline_blame_max_lines: usize,
@@ -157,6 +191,7 @@ impl Default for Config {
             pending_changes_on_close: true,
 
             inline_blame_enabled: true,
+            inline_blame_display_mode: InlineBlameDisplayMode::CurrentLine,
             inline_blame_hide_on_blank_line: false,
             inline_blame_show_subject: true,
             inline_blame_max_lines: 5000,
@@ -217,6 +252,9 @@ impl Config {
         cfg.pending_changes_on_close = get_bool("pendingChangesOnClose", cfg.pending_changes_on_close);
 
         cfg.inline_blame_enabled = get_bool("inlineBlameEnabled", cfg.inline_blame_enabled);
+        cfg.inline_blame_display_mode = get_string("inlineBlameDisplayMode")
+            .map(|s| InlineBlameDisplayMode::from_str(&s))
+            .unwrap_or(cfg.inline_blame_display_mode);
         cfg.inline_blame_hide_on_blank_line =
             get_bool("inlineBlameHideOnBlankLine", cfg.inline_blame_hide_on_blank_line);
         cfg.inline_blame_show_subject = get_bool("inlineBlameShowSubject", cfg.inline_blame_show_subject);
@@ -327,25 +365,42 @@ pub fn validate_hex_color(raw: &str) -> Option<String> {
     }
 }
 
-/// 根据配置的 Issue 规则从文本中提取所有不重叠的 Issue 引用及目标链接。
-pub fn extract_issues(text: &str, rules: &[IssueRule]) -> Vec<IssueMatch> {
+#[derive(Clone, Debug)]
+pub struct CompiledIssueRule {
+    pub regex: Regex,
+    pub url_template: String,
+}
+
+/// 预编译 Issue 匹配规则，避免热路径反复解析正则表达式。
+pub fn compile_issue_rules(rules: &[IssueRule]) -> Vec<CompiledIssueRule> {
+    rules
+        .iter()
+        .filter_map(|r| {
+            let pattern = r.pattern.trim();
+            if pattern.is_empty() {
+                return None;
+            }
+            let regex = Regex::new(pattern).ok()?;
+            Some(CompiledIssueRule {
+                regex,
+                url_template: r.url_template.trim().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// 使用预编译规则提取文本中的不重叠 Issue 引用。
+pub fn extract_issues_compiled(text: &str, rules: &[CompiledIssueRule]) -> Vec<IssueMatch> {
     let mut matches = Vec::new();
     for rule in rules {
-        let pattern = rule.pattern.trim();
-        if pattern.is_empty() {
-            continue;
-        }
-        let Ok(re) = Regex::new(pattern) else {
-            continue;
-        };
-        for caps in re.captures_iter(text) {
+        for caps in rule.regex.captures_iter(text) {
             let Some(full) = caps.get(0) else {
                 continue;
             };
             if matches.iter().any(|m: &IssueMatch| full.start() < m.end && full.end() > m.start) {
                 continue;
             }
-            let mut url = rule.url_template.trim().to_string();
+            let mut url = rule.url_template.clone();
             url = url.replace("$0", full.as_str());
             for idx in 1..caps.len() {
                 if let Some(sub) = caps.get(idx) {
@@ -364,9 +419,28 @@ pub fn extract_issues(text: &str, rules: &[IssueRule]) -> Vec<IssueMatch> {
     matches
 }
 
+/// 根据配置的 Issue 规则从文本中提取所有不重叠的 Issue 引用及目标链接。
+pub fn extract_issues(text: &str, rules: &[IssueRule]) -> Vec<IssueMatch> {
+    let compiled = compile_issue_rules(rules);
+    extract_issues_compiled(text, &compiled)
+}
+
+/// 使用预编译规则将纯文本中的 Issue Key 转为 Markdown 链接。
+pub fn linkify_issues_markdown_compiled(text: &str, rules: &[CompiledIssueRule]) -> String {
+    if rules.is_empty() {
+        return text.to_string();
+    }
+    let matches = extract_issues_compiled(text, rules);
+    format_linkified_matches(text, matches)
+}
+
 /// 将纯文本中的 Issue Key 转换为 Markdown 链接，用于 Hover 弹窗展示。
 pub fn linkify_issues_markdown(text: &str, rules: &[IssueRule]) -> String {
     let matches = extract_issues(text, rules);
+    format_linkified_matches(text, matches)
+}
+
+fn format_linkified_matches(text: &str, matches: Vec<IssueMatch>) -> String {
     if matches.is_empty() {
         return text.to_string();
     }

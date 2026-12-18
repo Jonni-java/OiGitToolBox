@@ -44,6 +44,12 @@ category = "OiGitToolBox"
 when = "editorFocus"
 
 [[contributes.commands]]
+id = "cycle-inline-blame-mode"
+title = "OiGitToolBox: Cycle Inline Blame Display Mode"
+category = "OiGitToolBox"
+when = "editorFocus"
+
+[[contributes.commands]]
 id = "show-blame-details"
 title = "OiGitToolBox: Show Line Blame Details"
 category = "OiGitToolBox"

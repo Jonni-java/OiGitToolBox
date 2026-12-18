@@ -2,9 +2,17 @@
   "properties": {
     "inlineBlameEnabled": {
       "type": "boolean",
-      "title": "Show inline blame on current line",
+      "title": "Show inline blame in editor",
       "group": "Inline Blame",
       "default": true
+    },
+    "inlineBlameDisplayMode": {
+      "type": "string",
+      "title": "Inline blame display mode",
+      "description": "current-line: active line only; commit-blocks: 0ms per commit block; all-lines: 0ms on every line",
+      "enum": ["current-line", "commit-blocks", "all-lines"],
+      "group": "Inline Blame",
+      "default": "current-line"
     },
     "inlineBlameHideOnBlankLine": {
       "type": "boolean",

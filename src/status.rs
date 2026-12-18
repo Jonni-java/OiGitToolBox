@@ -140,6 +140,7 @@ pub fn build_status_menu(auto_fetch_paused: bool, zh: bool) -> Vec<StatusMenuEnt
         StatusMenuEntry::Separator,
         StatusMenuEntry::Header(tr(zh, "Blame 视图", "Blame Display").into()),
         StatusMenuEntry::action(tr(zh, "👁 切换行尾 Inline Blame", "👁 Toggle Inline Blame"), "toggle-inline-blame"),
+        StatusMenuEntry::action(tr(zh, "🔄 切换 Inline Blame 模式", "🔄 Cycle Blame Display Mode"), "cycle-inline-blame-mode"),
         StatusMenuEntry::action(tr(zh, "ℹ 查看当前行 Blame 详情", "ℹ Show Line Blame Details"), "show-blame-details"),
     ]
 }
