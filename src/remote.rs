@@ -1,0 +1,692 @@
+//! 多代码托管平台远程链接解析、反向导航及首次 Push 创建 PR 提醒。
+
+use std::collections::HashMap;
+
+use openidea_plugin::{
+    host, Error, Invocation, NotificationAction, NotificationLevel, Position, Project, Range,
+    RepositoryInfo,
+};
+
+use crate::config::{tr, Config, CustomHostingMapping, HostingPlatform};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteRepo {
+    pub platform: HostingPlatform,
+    pub base_web_url: String,
+    pub host: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalTarget {
+    pub absolute_path: String,
+    pub line_1based: u32,
+}
+
+/// 根据主机名和自定义映射识别代码托管平台。
+pub fn detect_platform(host_name: &str, custom: &[CustomHostingMapping]) -> Option<HostingPlatform> {
+    let lower = host_name.trim().to_ascii_lowercase();
+    for mapping in custom {
+        if mapping.host.trim().eq_ignore_ascii_case(&lower)
+            && let Some(platform) = HostingPlatform::from_str(&mapping.platform)
+        {
+            return Some(platform);
+        }
+    }
+    if lower == "github.com" || lower.ends_with(".github.com") {
+        Some(HostingPlatform::GitHub)
+    } else if lower == "gitlab.com" || lower.contains("gitlab") {
+        Some(HostingPlatform::GitLab)
+    } else if lower == "bitbucket.org" {
+        Some(HostingPlatform::Bitbucket)
+    } else if lower == "gitee.com" || lower.ends_with(".gitee.com") {
+        Some(HostingPlatform::Gitee)
+    } else if lower == "dev.azure.com"
+        || lower.ends_with(".visualstudio.com")
+        || lower == "ssh.dev.azure.com"
+    {
+        Some(HostingPlatform::Azure)
+    } else if lower.starts_with("git-codecommit.") && lower.ends_with(".amazonaws.com") {
+        Some(HostingPlatform::CodeCommit)
+    } else {
+        None
+    }
+}
+
+/// 解析 Git Remote URL（HTTPS / SSH / SCP 语法）为规范化托管仓库描述。
+pub fn parse_remote_url(raw: &str, custom: &[CustomHostingMapping]) -> Option<RemoteRepo> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (scheme_https, host_with_port, raw_path) = if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        let (host_part, path_part) = rest.split_once('/')?;
+        let host = host_part.split('@').next_back().unwrap_or(host_part);
+        (trimmed.starts_with("https://"), host, path_part)
+    } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
+        let (host_part, path_part) = rest.split_once('/')?;
+        let host = host_part.split('@').next_back().unwrap_or(host_part);
+        (true, host, path_part)
+    } else if let Some((user_host, path_part)) = trimmed.split_once(':') {
+        let host = user_host.split('@').next_back().unwrap_or(user_host);
+        (true, host, path_part)
+    } else {
+        return None;
+    };
+
+    let host_only = host_with_port.split(':').next().unwrap_or(host_with_port);
+    let platform = detect_platform(host_only, custom)?;
+    let cleaned_path = raw_path
+        .trim_start_matches('/')
+        .trim_end_matches(".git")
+        .to_string();
+    if cleaned_path.is_empty() {
+        return None;
+    }
+
+    // AWS CodeCommit SSH/HTTPS URL 转为控制台 URL
+    if platform == HostingPlatform::CodeCommit {
+        let region = host_only
+            .strip_prefix("git-codecommit.")
+            .and_then(|s| s.split('.').next())
+            .unwrap_or("us-east-1");
+        let repo_name = cleaned_path.rsplit('/').next().unwrap_or(&cleaned_path);
+        let base_web_url = format!(
+            "https://{region}.console.aws.amazon.com/codesuite/codecommit/repositories/{repo_name}"
+        );
+        return Some(RemoteRepo {
+            platform,
+            base_web_url,
+            host: host_only.to_string(),
+            path: repo_name.to_string(),
+        });
+    }
+
+    // Azure DevOps SSH URL: git@ssh.dev.azure.com:v3/{org}/{project}/{repo}
+    if platform == HostingPlatform::Azure && host_only.eq_ignore_ascii_case("ssh.dev.azure.com") {
+        let parts: Vec<&str> = cleaned_path.split('/').collect();
+        if parts.len() >= 4 && parts[0] == "v3" {
+            let org = parts[1];
+            let proj = parts[2];
+            let repo = parts[3];
+            let web_path = format!("{org}/{proj}/_git/{repo}");
+            return Some(RemoteRepo {
+                platform,
+                base_web_url: format!("https://dev.azure.com/{web_path}"),
+                host: "dev.azure.com".into(),
+                path: web_path,
+            });
+        }
+    }
+
+    let scheme = if scheme_https { "https" } else { "http" };
+    let base_web_url = format!("{scheme}://{host_only}/{cleaned_path}");
+    Some(RemoteRepo {
+        platform,
+        base_web_url,
+        host: host_only.to_string(),
+        path: cleaned_path,
+    })
+}
+
+impl RemoteRepo {
+    pub fn repo_url(&self) -> String {
+        match self.platform {
+            HostingPlatform::CodeCommit => format!("{}/browse", self.base_web_url),
+            _ => self.base_web_url.clone(),
+        }
+    }
+
+    /// 生成远程 Commit 详情 URL。
+    pub fn commit_url(&self, commit: &str) -> String {
+        match self.platform {
+            HostingPlatform::GitHub | HostingPlatform::Gitee => {
+                format!("{}/commit/{commit}", self.base_web_url)
+            }
+            HostingPlatform::GitLab => format!("{}/-/commit/{commit}", self.base_web_url),
+            HostingPlatform::Bitbucket | HostingPlatform::BitbucketServer => {
+                format!("{}/commits/{commit}", self.base_web_url)
+            }
+            HostingPlatform::Azure => format!("{}/commit/{commit}", self.base_web_url),
+            HostingPlatform::CodeCommit => format!("{}/commit/{commit}", self.base_web_url),
+        }
+    }
+
+    /// 生成远程文件与行号选区 URL（行号为 1-based）。
+    pub fn file_url(
+        &self,
+        git_ref: &str,
+        rel_path: &str,
+        lines: Option<(u32, u32)>,
+    ) -> String {
+        let rel = rel_path.trim_start_matches('/');
+        if rel.is_empty() {
+            return self.repo_url();
+        }
+        match self.platform {
+            HostingPlatform::GitHub | HostingPlatform::Gitee => {
+                let mut url = format!("{}/blob/{git_ref}/{rel}", self.base_web_url);
+                if let Some((start, end)) = lines {
+                    if start == end {
+                        url.push_str(&format!("#L{start}"));
+                    } else {
+                        url.push_str(&format!("#L{start}-L{end}"));
+                    }
+                }
+                url
+            }
+            HostingPlatform::GitLab => {
+                let mut url = format!("{}/-/blob/{git_ref}/{rel}", self.base_web_url);
+                if let Some((start, end)) = lines {
+                    if start == end {
+                        url.push_str(&format!("#L{start}"));
+                    } else {
+                        url.push_str(&format!("#L{start}-{end}"));
+                    }
+                }
+                url
+            }
+            HostingPlatform::Bitbucket => {
+                let mut url = format!("{}/src/{git_ref}/{rel}", self.base_web_url);
+                if let Some((start, end)) = lines {
+                    if start == end {
+                        url.push_str(&format!("#lines-{start}"));
+                    } else {
+                        url.push_str(&format!("#lines-{start}:{end}"));
+                    }
+                }
+                url
+            }
+            HostingPlatform::BitbucketServer => {
+                let mut url = format!("{}/browse/{rel}?at={git_ref}", self.base_web_url);
+                if let Some((start, end)) = lines {
+                    if start == end {
+                        url.push_str(&format!("#{start}"));
+                    } else {
+                        url.push_str(&format!("#{start}-{end}"));
+                    }
+                }
+                url
+            }
+            HostingPlatform::Azure => {
+                let mut url = format!(
+                    "{}?path=/{rel}&version=GB{git_ref}",
+                    self.base_web_url
+                );
+                if let Some((start, end)) = lines {
+                    url.push_str(&format!("&line={start}&lineEnd={end}&lineStartColumn=1&lineEndColumn=1"));
+                }
+                url
+            }
+            HostingPlatform::CodeCommit => {
+                format!("{}/browse/refs/heads/{git_ref}/--/{rel}", self.base_web_url)
+            }
+        }
+    }
+
+    /// 生成首次 Push 后的 Create Pull Request / Merge Request 链接。
+    pub fn create_pr_url(&self, branch: &str) -> String {
+        match self.platform {
+            HostingPlatform::GitHub => format!("{}/compare/{branch}?expand=1", self.base_web_url),
+            HostingPlatform::GitLab => {
+                format!(
+                    "{}/-/merge_requests/new?merge_request[source_branch]={branch}",
+                    self.base_web_url
+                )
+            }
+            HostingPlatform::Gitee => format!("{}/pull/new/{branch}", self.base_web_url),
+            HostingPlatform::Bitbucket => {
+                format!("{}/pull-requests/new?source={branch}", self.base_web_url)
+            }
+            HostingPlatform::BitbucketServer => {
+                format!("{}/pull-requests?create&sourceBranch={branch}", self.base_web_url)
+            }
+            HostingPlatform::Azure => {
+                format!("{}/pullrequestcreate?sourceRef={branch}", self.base_web_url)
+            }
+            HostingPlatform::CodeCommit => format!("{}/pull-requests/new", self.base_web_url),
+        }
+    }
+}
+
+/// 从仓库所有 Remote 中优先选取 `origin`（否则取首个支持的托管平台）。
+pub fn resolve_primary_remote(
+    remotes: &[(String, String)],
+    custom: &[CustomHostingMapping],
+) -> Option<RemoteRepo> {
+    if let Some((_, url)) = remotes.iter().find(|(name, _)| name == "origin")
+        && let Some(repo) = parse_remote_url(url, custom)
+    {
+        return Some(repo);
+    }
+    remotes.iter().find_map(|(_, url)| parse_remote_url(url, custom))
+}
+
+/// 解析来自浏览器剪贴板的代码文件链接，映射到当前打开的本地仓库文件与行号。
+pub fn parse_browser_file_link(
+    raw_url: &str,
+    repos: &[RepositoryInfo],
+    custom: &[CustomHostingMapping],
+) -> Option<LocalTarget> {
+    let trimmed = raw_url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return None;
+    }
+
+    let (without_frag, fragment) = match trimmed.split_once('#') {
+        Some((left, right)) => (left, Some(right)),
+        None => (trimmed, None),
+    };
+    let (without_query, query) = match without_frag.split_once('?') {
+        Some((left, right)) => (left, Some(right)),
+        None => (without_frag, None),
+    };
+
+    for repo_info in repos {
+        let Some(remote) = resolve_primary_remote(&repo_info.remotes, custom) else {
+            continue;
+        };
+        let Some(rel_after_repo) = without_query.strip_prefix(&remote.base_web_url) else {
+            continue;
+        };
+        let rel_path = extract_rel_path(remote.platform, rel_after_repo, query)?;
+        let line_1based = extract_line_number(fragment, query).unwrap_or(1);
+        let root = repo_info.root.trim_end_matches('/');
+        let abs = format!("{root}/{}", rel_path.trim_start_matches('/'));
+        return Some(LocalTarget { absolute_path: abs, line_1based });
+    }
+    None
+}
+
+fn extract_rel_path(
+    platform: HostingPlatform,
+    after_repo: &str,
+    query: Option<&str>,
+) -> Option<String> {
+    let trimmed = after_repo.trim_start_matches('/');
+    match platform {
+        HostingPlatform::GitHub | HostingPlatform::Gitee => {
+            // blob/<ref>/<path...> 或 tree/<ref>/<path...>
+            let rest = trimmed
+                .strip_prefix("blob/")
+                .or_else(|| trimmed.strip_prefix("tree/"))?;
+            let (_, path) = rest.split_once('/')?;
+            Some(path.to_string())
+        }
+        HostingPlatform::GitLab => {
+            let rest = trimmed
+                .strip_prefix("-/blob/")
+                .or_else(|| trimmed.strip_prefix("-/tree/"))
+                .or_else(|| trimmed.strip_prefix("blob/"))
+                .or_else(|| trimmed.strip_prefix("tree/"))?;
+            let (_, path) = rest.split_once('/')?;
+            Some(path.to_string())
+        }
+        HostingPlatform::Bitbucket => {
+            let rest = trimmed.strip_prefix("src/")?;
+            let (_, path) = rest.split_once('/')?;
+            Some(path.to_string())
+        }
+        HostingPlatform::BitbucketServer => {
+            trimmed.strip_prefix("browse/").map(str::to_string)
+        }
+        HostingPlatform::Azure => {
+            let q = query?;
+            for pair in q.split('&') {
+                if let Some(val) = pair.strip_prefix("path=") {
+                    return Some(val.trim_start_matches('/').to_string());
+                }
+            }
+            None
+        }
+        HostingPlatform::CodeCommit => {
+            // browse/refs/heads/<branch>/--/<path>
+            trimmed.split_once("/--/").map(|(_, p)| p.to_string())
+        }
+    }
+}
+
+fn extract_line_number(fragment: Option<&str>, query: Option<&str>) -> Option<u32> {
+    if let Some(frag) = fragment {
+        let digits: String = frag
+            .trim_start_matches("lines-")
+            .trim_start_matches('L')
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(line) = digits.parse::<u32>()
+            && line > 0
+        {
+            return Some(line);
+        }
+    }
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            if let Some(val) = pair.strip_prefix("line=")
+                && let Ok(line) = val.parse::<u32>()
+                && line > 0
+            {
+                return Some(line);
+            }
+        }
+    }
+    None
+}
+
+/// 命令：`open-in-remote` 或 `copy-remote-link`。
+pub fn handle_file_remote_command(
+    ctx: &Invocation,
+    cfg: &Config,
+    copy_only: bool,
+    zh: bool,
+) -> Result<(), Error> {
+    let Some(project) = ctx.project() else {
+        host::notify(
+            NotificationLevel::Warning,
+            "OiGitToolBox",
+            tr(zh, "当前没有打开的项目", "No open project"),
+        );
+        return Ok(());
+    };
+
+    let (target_path, line_range) = resolve_target_path_and_lines(ctx);
+    let Some(path) = target_path else {
+        host::notify(
+            NotificationLevel::Warning,
+            "OiGitToolBox",
+            tr(zh, "未找到目标文件或目录", "No target file or directory found"),
+        );
+        return Ok(());
+    };
+
+    let Some(repo_info) = project.vcs_repository_at(&path)? else {
+        host::notify(
+            NotificationLevel::Info,
+            "OiGitToolBox",
+            tr(zh, "当前路径不在 Git 仓库中", "Target path is not inside a Git repository"),
+        );
+        return Ok(());
+    };
+
+    let Some(remote) = resolve_primary_remote(&repo_info.remotes, &cfg.custom_hosting_mappings) else {
+        host::notify(
+            NotificationLevel::Warning,
+            "OiGitToolBox",
+            tr(
+                zh,
+                "未识别到受支持的远程仓库平台，可在设置中配置自定义域名映射",
+                "Unsupported remote hosting platform. You can add a custom domain mapping in Settings.",
+            ),
+        );
+        return Ok(());
+    };
+
+    let git_ref = repo_info
+        .branch
+        .as_deref()
+        .or(repo_info.commit.as_deref())
+        .unwrap_or("HEAD");
+    let url = remote.file_url(git_ref, &repo_info.relative_path, line_range);
+
+    if copy_only {
+        match host::copy_to_clipboard(&url) {
+            Ok(()) => host::notify(
+                NotificationLevel::Info,
+                "OiGitToolBox",
+                &format!(
+                    "{}: {url}",
+                    tr(zh, "已复制远程链接", "Copied remote URL")
+                ),
+            ),
+            Err(Error::Denied(_)) => {
+                let _ = host::input(
+                    tr(
+                        zh,
+                        "未授予 `clipboard` 权限，请手动复制链接：",
+                        "Optional capability `clipboard` not granted; copy URL manually:",
+                    ),
+                    Some(&url),
+                );
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        host::open_url(&url)?;
+    }
+
+    Ok(())
+}
+
+/// 命令：`navigate-from-clipboard`（从剪贴板链接定位到本地文件）。
+pub fn navigate_from_clipboard(ctx: &Invocation, cfg: &Config, zh: bool) -> Result<(), Error> {
+    let url = match host::read_clipboard() {
+        Ok(content) => match content.text {
+            Some(t) if !t.trim().is_empty() => t,
+            _ => {
+                host::notify(
+                    NotificationLevel::Info,
+                    "OiGitToolBox",
+                    tr(zh, "剪贴板中没有文本链接", "Clipboard does not contain a URL"),
+                );
+                return Ok(());
+            }
+        },
+        Err(Error::Denied(_)) => {
+            // 优雅降级：改用输入框让用户手动粘贴
+            let Some(entered) = host::input(
+                tr(
+                    zh,
+                    "未授予 `clipboard.read` 权限，请粘贴远程仓库文件链接：",
+                    "Optional capability `clipboard.read` not granted; paste remote file URL:",
+                ),
+                None,
+            )? else {
+                return Ok(());
+            };
+            entered
+        }
+        Err(err) => return Err(err),
+    };
+
+    let Some(project) = ctx.project() else {
+        return Ok(());
+    };
+    let repos = collect_project_repositories(&project);
+    let Some(target) = parse_browser_file_link(&url, &repos, &cfg.custom_hosting_mappings) else {
+        host::notify(
+            NotificationLevel::Warning,
+            "OiGitToolBox",
+            tr(
+                zh,
+                "未能将链接匹配到当前项目的任意 Git 仓库文件",
+                "Could not match URL to any Git repository in this project",
+            ),
+        );
+        return Ok(());
+    };
+
+    let line0 = target.line_1based.saturating_sub(1);
+    if host::open_location(&target.absolute_path, line0, 0).is_err() {
+        host::open_editor(
+            &target.absolute_path,
+            Some(Range::new(Position::new(line0, 0), Position::new(line0, 0))),
+        )?;
+    }
+    Ok(())
+}
+
+/// 跟踪各仓库分支的 `upstream` 状态：当某分支首次出现 upstream（首次 Push）时弹出创建 PR 通知。
+#[derive(Default)]
+pub struct PrTracker {
+    /// repo_root -> (branch, has_upstream)
+    seen: HashMap<String, (String, bool)>,
+}
+
+impl PrTracker {
+    pub fn observe_status(&mut self, project: &Project, cfg: &Config, zh: bool) {
+        if !cfg.enabled || !cfg.create_pr_notification_enabled {
+            return;
+        }
+        let Ok(Some(status)) = project.vcs_status() else {
+            return;
+        };
+        let Some(branch) = status.branch.clone() else {
+            return;
+        };
+        let has_upstream = status.upstream.is_some();
+
+        let should_notify = match self.seen.get(&status.root) {
+            Some((prev_branch, prev_up)) => prev_branch == &branch && !*prev_up && has_upstream,
+            None => false,
+        };
+        self.seen.insert(status.root.clone(), (branch.clone(), has_upstream));
+
+        if !should_notify {
+            return;
+        }
+        let Ok(remotes) = project.vcs_remotes() else {
+            return;
+        };
+        let Some(remote) = resolve_primary_remote(&remotes, &cfg.custom_hosting_mappings) else {
+            return;
+        };
+        let pr_url = remote.create_pr_url(&branch);
+        let title = tr(zh, "已检测到首次推送分支", "First push detected for branch");
+        let body = if zh {
+            format!("分支 `{branch}` 已推送到远端，点击下方按钮创建 Pull / Merge Request。")
+        } else {
+            format!("Branch `{branch}` was pushed to remote. Create a Pull / Merge Request?")
+        };
+        let action = NotificationAction::new(
+            tr(zh, "打开创建 PR 页面", "Create Pull Request"),
+            "open-pr-url",
+        )
+        .argument(&pr_url);
+        let _ = project.notify(NotificationLevel::Info, title, &body, &[action]);
+    }
+}
+
+pub fn collect_project_repositories(project: &Project) -> Vec<RepositoryInfo> {
+    let mut repos = Vec::new();
+    if let Ok(roots) = project.vcs_roots() {
+        for root in roots {
+            if let Ok(Some(info)) = project.vcs_repository_at(&root) {
+                repos.push(info);
+            }
+        }
+    }
+    if repos.is_empty()
+        && let Ok(root) = project.root()
+        && let Ok(Some(info)) = project.vcs_repository_at(&root)
+    {
+        repos.push(info);
+    }
+    repos
+}
+
+fn resolve_target_path_and_lines(ctx: &Invocation) -> (Option<String>, Option<(u32, u32)>) {
+    if let Some(editor) = ctx.editor() {
+        let path = editor.path();
+        let lines = editor.selections().ok().and_then(|sels| {
+            let first = sels.first()?;
+            let start = first.start.line + 1;
+            let end = if first.end.line > first.start.line && first.end.character == 0 {
+                first.end.line
+            } else {
+                first.end.line + 1
+            };
+            Some((start, end.max(start)))
+        });
+        return (Some(path), lines);
+    }
+    if let Some(first_selected) = ctx.selected_paths().into_iter().next() {
+        return (Some(first_selected), None);
+    }
+    if let Some(project) = ctx.project()
+        && let Ok(root) = project.root()
+    {
+        return (Some(root), None);
+    }
+    (None, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_all_supported_platforms_and_custom_mappings() {
+        let custom = vec![CustomHostingMapping {
+            host: "git.internal.corp".into(),
+            platform: "gitlab".into(),
+        }];
+
+        let gh = parse_remote_url("git@github.com:suncall/OiGitToolBox.git", &custom).unwrap();
+        assert_eq!(gh.platform, HostingPlatform::GitHub);
+        assert_eq!(
+            gh.file_url("main", "src/lib.rs", Some((10, 20))),
+            "https://github.com/suncall/OiGitToolBox/blob/main/src/lib.rs#L10-L20"
+        );
+        assert_eq!(
+            gh.create_pr_url("feat/blame"),
+            "https://github.com/suncall/OiGitToolBox/compare/feat/blame?expand=1"
+        );
+
+        let gl = parse_remote_url("https://git.internal.corp/team/sub/app.git", &custom).unwrap();
+        assert_eq!(gl.platform, HostingPlatform::GitLab);
+        assert_eq!(
+            gl.commit_url("abcdef1"),
+            "https://git.internal.corp/team/sub/app/-/commit/abcdef1"
+        );
+
+        let gitee = parse_remote_url("https://gitee.com/jonniyang/oi-gittoolbox.git", &custom).unwrap();
+        assert_eq!(gitee.platform, HostingPlatform::Gitee);
+        assert_eq!(
+            gitee.file_url("main", "plugin.toml", Some((5, 5))),
+            "https://gitee.com/jonniyang/oi-gittoolbox/blob/main/plugin.toml#L5"
+        );
+
+        let bb = parse_remote_url("git@bitbucket.org:acme/repo.git", &custom).unwrap();
+        assert_eq!(
+            bb.file_url("main", "a.txt", Some((3, 8))),
+            "https://bitbucket.org/acme/repo/src/main/a.txt#lines-3:8"
+        );
+
+        let az = parse_remote_url("https://dev.azure.com/org/proj/_git/repo", &custom).unwrap();
+        assert_eq!(az.platform, HostingPlatform::Azure);
+        assert!(az.file_url("main", "README.md", Some((2, 2))).contains("path=/README.md"));
+
+        let aws = parse_remote_url(
+            "https://git-codecommit.ap-southeast-1.amazonaws.com/v1/repos/my-repo",
+            &custom,
+        )
+        .unwrap();
+        assert_eq!(aws.platform, HostingPlatform::CodeCommit);
+        assert!(aws.commit_url("1234").contains("ap-southeast-1.console.aws.amazon.com"));
+    }
+
+    #[test]
+    fn resolves_browser_links_back_to_local_files() {
+        let repos = vec![RepositoryInfo {
+            root: "/workspace/app".into(),
+            relative_path: String::new(),
+            branch: Some("main".into()),
+            commit: None,
+            upstream: None,
+            ahead: 0,
+            remotes: vec![("origin".into(), "git@github.com:acme/app.git".into())],
+        }];
+        let target = parse_browser_file_link(
+            "https://github.com/acme/app/blob/main/src/main.rs#L42-L50",
+            &repos,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(target.absolute_path, "/workspace/app/src/main.rs");
+        assert_eq!(target.line_1based, 42);
+    }
+}
