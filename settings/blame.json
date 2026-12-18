@@ -1,0 +1,61 @@
+{
+  "properties": {
+    "inlineBlameEnabled": {
+      "type": "boolean",
+      "title": "Show inline blame on current line",
+      "group": "Inline Blame",
+      "default": true
+    },
+    "inlineBlameHideOnBlankLine": {
+      "type": "boolean",
+      "title": "Hide inline blame on blank lines",
+      "group": "Inline Blame",
+      "default": false
+    },
+    "inlineBlameShowSubject": {
+      "type": "boolean",
+      "title": "Show commit subject in inline blame",
+      "group": "Inline Blame",
+      "default": true
+    },
+    "inlineBlameMaxLines": {
+      "type": "integer",
+      "title": "Disable inline blame when file exceeds lines",
+      "group": "Inline Blame",
+      "default": 5000
+    },
+    "blameAuthorFormat": {
+      "type": "string",
+      "title": "Author name format",
+      "enum": ["full", "first", "last", "initials"],
+      "group": "Formatting",
+      "default": "full"
+    },
+    "blameDateFormat": {
+      "type": "string",
+      "title": "Date format",
+      "enum": ["relative", "iso", "datetime", "hidden"],
+      "group": "Formatting",
+      "default": "relative"
+    },
+    "inlineBlameForeground": {
+      "type": "string",
+      "title": "Inline blame foreground color (#rrggbb or #rrggbbaa)",
+      "group": "Appearance",
+      "default": ""
+    },
+    "inlineBlameBackground": {
+      "type": "string",
+      "title": "Inline blame background color (#rrggbb or #rrggbbaa)",
+      "group": "Appearance",
+      "default": ""
+    },
+    "codeVisionEnabled": {
+      "type": "boolean",
+      "title": "Show Code Vision blame hints above declarations",
+      "description": "Displays cached last change time and issue keys above classes and functions",
+      "group": "Code Vision",
+      "default": false
+    }
+  }
+}

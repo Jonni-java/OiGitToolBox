@@ -1,0 +1,27 @@
+# Rust build output
+/target/
+
+# Built component — regenerate with `openidea-plugin build`
+/dist/
+
+# Publisher key: anyone who has it can publish as you
+*.key
+
+# Packed packages
+*.oiplugin
+
+# Tool and IDE data
+.trae/
+.idea/
+.vscode/
+*.iml
+
+# OS and editor temp files
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+desktop.ini
+*~
+*.swp
+*.swo

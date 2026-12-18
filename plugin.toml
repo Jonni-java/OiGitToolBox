@@ -1,0 +1,276 @@
+id = "suncall.oi.gittoolbox"
+name = "OiGitToolBox"
+version = "0.1.0"
+description = "Git productivity suite for OpenIDEA: inline blame, hover details, Project View & status bar indicators, auto fetch, behind tracker, commit checks & Gitmoji, branch cleanup, push tags, and multi-platform remote links. OpenIDEA only; not for JetBrains IDEA."
+description-file = "docs/overview.md"
+authors = ["SunCall (日出来电)"]
+homepage = "https://suncall.net"
+license = "Apache-2.0"
+change-notes-file = "docs/changelog.md"
+categories = ["vcs", "tools"]
+engines.openidea = "^1.18"
+wasm = "dist/plugin.wasm"
+activation = [
+  "on-startup-finished",
+  "on-event:vcs-changed",
+  "on-event:caret-moved",
+  "on-event:project-closed",
+  "on-schedule:60",
+  "on-command:*",
+]
+icon = "icons/plugin.svg"
+icon-dark = "icons/plugin_dark.svg"
+
+[capabilities]
+required = ["project.read", "editor.read", "vcs.read", "events", "storage"]
+optional = ["vcs.write", "clipboard", "clipboard.read", "process:git"]
+
+# ---- Commands ----
+
+[[contributes.commands]]
+id = "fetch-now"
+title = "OiGitToolBox: Fetch Now"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "toggle-autofetch"
+title = "OiGitToolBox: Toggle Auto Fetch"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "toggle-inline-blame"
+title = "OiGitToolBox: Toggle Inline Blame"
+category = "OiGitToolBox"
+when = "editorFocus"
+
+[[contributes.commands]]
+id = "show-blame-details"
+title = "OiGitToolBox: Show Line Blame Details"
+category = "OiGitToolBox"
+when = "editorFocus"
+
+[[contributes.commands]]
+id = "copy-line-commit-hash"
+title = "OiGitToolBox: Copy Current Line Commit Hash"
+category = "OiGitToolBox"
+when = "editorFocus"
+
+[[contributes.commands]]
+id = "show-commit-diff"
+title = "OiGitToolBox: Show Current Line Commit Changes"
+category = "OiGitToolBox"
+when = "editorFocus"
+
+[[contributes.commands]]
+id = "recent-branches"
+title = "OiGitToolBox: Switch Recent Branch"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "branch-cleanup"
+title = "OiGitToolBox: Cleanup Outdated/Merged Branches"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "push-selected-tags"
+title = "OiGitToolBox: Push Selected Tags on Current Branch"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "commit-insert-gitmoji"
+title = "OiGitToolBox: Insert Gitmoji"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "commit-insert-reference"
+title = "OiGitToolBox: Insert Branch / Issue Reference"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "open-in-remote"
+title = "OiGitToolBox: Open in Remote Repository"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "copy-remote-link"
+title = "OiGitToolBox: Copy Remote Repository Link"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "open-commit-in-remote"
+title = "OiGitToolBox: Open Current Line Commit in Remote"
+category = "OiGitToolBox"
+when = "editorFocus"
+
+[[contributes.commands]]
+id = "open-pr-url"
+title = "OiGitToolBox: Open Create Pull Request Page"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "navigate-from-clipboard"
+title = "OiGitToolBox: Navigate to File from Clipboard Link"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "check-pending-changes"
+title = "OiGitToolBox: Check Pending Changes / Unpushed Commits"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "test-issue-rules"
+title = "OiGitToolBox: Test Issue Rules"
+category = "OiGitToolBox"
+
+[[contributes.commands]]
+id = "refresh-status"
+title = "OiGitToolBox: Refresh Git Status Decorations"
+category = "OiGitToolBox"
+
+# ---- Menus (strictly <= API 1.18 slots) ----
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "show-blame-details"
+when = "editorFocus"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "show-commit-diff"
+when = "editorFocus"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "open-in-remote"
+when = "editorFocus"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "copy-remote-link"
+when = "editorFocus"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "open-in-remote"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "copy-remote-link"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "fetch-now"
+
+[[contributes.menus]]
+menu = "commit.message"
+command = "commit-insert-gitmoji"
+
+[[contributes.menus]]
+menu = "commit.message"
+command = "commit-insert-reference"
+
+[[contributes.menus]]
+menu = "tools"
+command = "recent-branches"
+
+[[contributes.menus]]
+menu = "tools"
+command = "branch-cleanup"
+
+[[contributes.menus]]
+menu = "tools"
+command = "push-selected-tags"
+
+[[contributes.menus]]
+menu = "tools"
+command = "fetch-now"
+
+[[contributes.menus]]
+menu = "tools"
+command = "navigate-from-clipboard"
+
+[[contributes.menus]]
+menu = "tools"
+command = "check-pending-changes"
+
+[[contributes.menus]]
+menu = "tools"
+command = "toggle-inline-blame"
+
+# ---- Keymaps ----
+
+[[contributes.keymaps]]
+command = "show-blame-details"
+key = "Shift+Alt+B"
+
+[[contributes.keymaps]]
+command = "recent-branches"
+key = "Shift+Alt+G"
+
+[[contributes.keymaps]]
+command = "open-in-remote"
+key = "Shift+Alt+O"
+
+# ---- Status Bar ----
+
+[[contributes.statusBar]]
+id = "git-status"
+text = "Git"
+tooltip = "OiGitToolBox: Git Status & Actions"
+command = "refresh-status"
+align = "right"
+priority = 20
+
+[[contributes.statusBar]]
+id = "line-blame"
+text = "Blame"
+tooltip = "OiGitToolBox: Current Line Blame"
+command = "show-blame-details"
+align = "right"
+priority = 19
+
+# ---- Commit Checks ----
+
+[[contributes.commitChecks]]
+id = "commit-message"
+title = "OiGitToolBox: Commit Message Validation"
+
+# ---- Inlay Hints (Code Vision) ----
+
+[[contributes.providers]]
+kinds = ["inlay-hints"]
+languages = ["*"]
+
+# ---- Settings ----
+
+[contributes.settings]
+title = "OiGitToolBox"
+
+[[contributes.settings.pages]]
+id = "general"
+title = "General"
+schema = "settings/general.json"
+
+[[contributes.settings.pages]]
+id = "blame"
+title = "Blame & Code Vision"
+schema = "settings/blame.json"
+
+[[contributes.settings.pages]]
+id = "autofetch"
+title = "Auto Fetch & Behind"
+schema = "settings/autofetch.json"
+
+[[contributes.settings.pages]]
+id = "commit"
+title = "Commit & Issue"
+schema = "settings/commit.json"
+
+[[contributes.settings.pages.actions]]
+title = "Test Issue Rules"
+command = "test-issue-rules"
+
+[[contributes.settings.pages]]
+id = "branches-remotes"
+title = "Branches & Remotes"
+schema = "settings/branches_remotes.json"

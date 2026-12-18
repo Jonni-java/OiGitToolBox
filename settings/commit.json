@@ -1,0 +1,56 @@
+{
+  "properties": {
+    "commitValidationEnabled": {
+      "type": "boolean",
+      "title": "Enable Commit Message validation check",
+      "group": "Commit Validation",
+      "default": false
+    },
+    "commitValidationRegex": {
+      "type": "string",
+      "title": "Required commit message regex pattern",
+      "group": "Commit Validation",
+      "default": ""
+    },
+    "commitValidationMessage": {
+      "type": "string",
+      "title": "Validation failure message",
+      "group": "Commit Validation",
+      "default": "Commit message does not match required format"
+    },
+    "commitValidationRequireIssue": {
+      "type": "boolean",
+      "title": "Require at least one Issue reference",
+      "group": "Commit Validation",
+      "default": false
+    },
+    "gitmojiFormat": {
+      "type": "string",
+      "title": "Gitmoji insert format",
+      "enum": ["unicode", "markdown"],
+      "group": "Gitmoji",
+      "default": "unicode"
+    },
+    "issueRules": {
+      "type": "array",
+      "title": "Issue navigation rules",
+      "group": "Issue Navigation",
+      "items": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "title": "Issue regex",
+            "default": "[A-Z]+-\\d+"
+          },
+          "urlTemplate": {
+            "type": "string",
+            "title": "Issue URL template ($0 = match)",
+            "default": "https://example.com/browse/$0"
+          }
+        }
+      },
+      "default": []
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "properties": {
+    "recentBranchesLimit": {
+      "type": "integer",
+      "title": "Max recent branches kept per repository",
+      "group": "Recent Branches",
+      "default": 5
+    },
+    "branchCleanupStaleDays": {
+      "type": "integer",
+      "title": "Days without commits before branch is stale",
+      "group": "Branch Cleanup",
+      "default": 30
+    },
+    "branchCleanupBaseBranch": {
+      "type": "string",
+      "title": "Base branch for merge check (empty = auto)",
+      "group": "Branch Cleanup",
+      "default": ""
+    },
+    "branchCleanupExclusions": {
+      "type": "array",
+      "title": "Protected branch regex patterns",
+      "items": { "type": "string" },
+      "group": "Branch Cleanup",
+      "default": ["^main$", "^master$", "^develop$", "^release/.*"]
+    },
+    "createPrNotificationEnabled": {
+      "type": "boolean",
+      "title": "Show Create Pull Request notification after first push",
+      "group": "Remote Repositories",
+      "default": true
+    },
+    "customHostingMappings": {
+      "type": "array",
+      "title": "Custom self-hosted Git domain mappings",
+      "group": "Remote Repositories",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "Hostname",
+            "default": "git.company.com"
+          },
+          "platform": {
+            "type": "string",
+            "title": "Platform",
+            "enum": [
+              "github",
+              "gitlab",
+              "bitbucket",
+              "bitbucket-server",
+              "gitee",
+              "azure",
+              "codecommit"
+            ],
+            "default": "gitlab"
+          }
+        }
+      },
+      "default": []
+    }
+  }
+}

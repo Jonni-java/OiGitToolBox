@@ -1,0 +1,66 @@
+{
+  "properties": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Enable OiGitToolBox",
+      "description": "Enable or disable OiGitToolBox features (can be overridden per project)",
+      "group": "General",
+      "default": true
+    },
+    "projectViewEnabled": {
+      "type": "boolean",
+      "title": "Show Git status in Project View",
+      "group": "Project View",
+      "default": true
+    },
+    "projectViewShowBranch": {
+      "type": "boolean",
+      "title": "Show current branch name",
+      "group": "Project View",
+      "default": true
+    },
+    "projectViewShowAheadBehind": {
+      "type": "boolean",
+      "title": "Show ahead/behind commit counts",
+      "group": "Project View",
+      "default": true
+    },
+    "projectViewShowChanges": {
+      "type": "boolean",
+      "title": "Show uncommitted changes count",
+      "group": "Project View",
+      "default": true
+    },
+    "projectViewShowTags": {
+      "type": "boolean",
+      "title": "Show tags on HEAD (requires process:git)",
+      "group": "Project View",
+      "default": true
+    },
+    "projectViewStyle": {
+      "type": "string",
+      "title": "Project View ahead/behind style",
+      "enum": ["arrows", "compact", "verbose"],
+      "group": "Project View",
+      "default": "arrows"
+    },
+    "statusBarEnabled": {
+      "type": "boolean",
+      "title": "Show Git status widget in Status Bar",
+      "group": "Status Bar",
+      "default": true
+    },
+    "statusBarBlameEnabled": {
+      "type": "boolean",
+      "title": "Show current line blame in Status Bar",
+      "group": "Status Bar",
+      "default": true
+    },
+    "pendingChangesOnClose": {
+      "type": "boolean",
+      "title": "Warn about uncommitted or unpushed changes on project close",
+      "group": "Safety Checks",
+      "default": true
+    }
+  }
+}

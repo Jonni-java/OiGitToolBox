@@ -1,0 +1,23 @@
+{
+  "OiGitToolBox": "OiGitToolBox",
+  "OiGitToolBox: Fetch Now": "OiGitToolBox: Fetch Now",
+  "OiGitToolBox: Toggle Auto Fetch": "OiGitToolBox: Toggle Auto Fetch",
+  "OiGitToolBox: Toggle Inline Blame": "OiGitToolBox: Toggle Inline Blame",
+  "OiGitToolBox: Show Line Blame Details": "OiGitToolBox: Show Line Blame Details",
+  "OiGitToolBox: Copy Current Line Commit Hash": "OiGitToolBox: Copy Current Line Commit Hash",
+  "OiGitToolBox: Show Current Line Commit Changes": "OiGitToolBox: Show Current Line Commit Changes",
+  "OiGitToolBox: Switch Recent Branch": "OiGitToolBox: Switch Recent Branch",
+  "OiGitToolBox: Cleanup Outdated/Merged Branches": "OiGitToolBox: Cleanup Outdated/Merged Branches",
+  "OiGitToolBox: Push Selected Tags on Current Branch": "OiGitToolBox: Push Selected Tags on Current Branch",
+  "OiGitToolBox: Insert Gitmoji": "OiGitToolBox: Insert Gitmoji",
+  "OiGitToolBox: Insert Branch / Issue Reference": "OiGitToolBox: Insert Branch / Issue Reference",
+  "OiGitToolBox: Open in Remote Repository": "OiGitToolBox: Open in Remote Repository",
+  "OiGitToolBox: Copy Remote Repository Link": "OiGitToolBox: Copy Remote Repository Link",
+  "OiGitToolBox: Open Current Line Commit in Remote": "OiGitToolBox: Open Current Line Commit in Remote",
+  "OiGitToolBox: Open Create Pull Request Page": "OiGitToolBox: Open Create Pull Request Page",
+  "OiGitToolBox: Navigate to File from Clipboard Link": "OiGitToolBox: Navigate to File from Clipboard Link",
+  "OiGitToolBox: Check Pending Changes / Unpushed Commits": "OiGitToolBox: Check Pending Changes / Unpushed Commits",
+  "OiGitToolBox: Test Issue Rules": "OiGitToolBox: Test Issue Rules",
+  "OiGitToolBox: Refresh Git Status Decorations": "OiGitToolBox: Refresh Git Status Decorations",
+  "OiGitToolBox: Commit Message Validation": "OiGitToolBox: Commit Message Validation"
+}

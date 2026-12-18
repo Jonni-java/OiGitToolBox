@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "autoFetchEnabled": {
+      "type": "boolean",
+      "title": "Enable background Auto Fetch",
+      "group": "Auto Fetch",
+      "default": true
+    },
+    "autoFetchIntervalMinutes": {
+      "type": "integer",
+      "title": "Auto Fetch interval (minutes, 1-480)",
+      "group": "Auto Fetch",
+      "default": 15
+    },
+    "autoFetchGraceSeconds": {
+      "type": "integer",
+      "title": "Startup grace period (seconds)",
+      "group": "Auto Fetch",
+      "default": 30
+    },
+    "autoFetchExcludeRepos": {
+      "type": "array",
+      "title": "Excluded repository roots",
+      "items": { "type": "string" },
+      "group": "Exclusions",
+      "default": []
+    },
+    "autoFetchExcludeRemotes": {
+      "type": "array",
+      "title": "Excluded remote names (uses process:git when non-empty)",
+      "items": { "type": "string" },
+      "group": "Exclusions",
+      "default": []
+    },
+    "behindTrackerEnabled": {
+      "type": "boolean",
+      "title": "Notify when current branch falls behind remote",
+      "group": "Behind Tracker",
+      "default": true
+    }
+  }
+}
