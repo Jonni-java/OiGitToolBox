@@ -7,7 +7,9 @@ use openidea_plugin::{
 };
 
 use openidea_plugin_oi_gittoolbox::blame::INLINE_BLAME_SET_ID;
-use openidea_plugin_oi_gittoolbox::status::{PROJECT_TREE_SET_ID, STATUS_BAR_GIT_ID};
+use openidea_plugin_oi_gittoolbox::status::{
+    PROJECT_TREE_SET_ID, STATUS_BAR_BLAME_ID, STATUS_BAR_GIT_ID,
+};
 use openidea_plugin_oi_gittoolbox::OiGitToolBox;
 
 fn sample_status(branch: &str, ahead: u32, behind: u32, changed: u32) -> RepositoryStatus {
@@ -643,46 +645,60 @@ fn persists_blame_mode_and_reflects_selection_in_status_menu() {
         })
     };
 
-    // 1. 首次激活：默认 Current Line，菜单展示当前模式且选中项前缀为 ●
+    let has_command = |menu: &[StatusMenuEntry], cmd: &str| -> bool {
+        menu.iter()
+            .any(|e| matches!(e, StatusMenuEntry::Action { command, .. } if command == cmd))
+    };
+
+    // 1. 首次激活：默认 Current Line，Blame 模式菜单独立挂在底部 line-blame，左侧 git-status 菜单保持精简
     let mut plugin1 = OiGitToolBox::default();
     plugin1.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
-    let menu1 = host.status_menu(STATUS_BAR_GIT_ID);
+    let git_menu = host.status_menu(STATUS_BAR_GIT_ID);
+    assert!(!has_command(&git_menu, "set-inline-blame-mode"));
+    let menu1 = host.status_menu(STATUS_BAR_BLAME_ID);
     assert!(has_header(&menu1, "Current: Current Line"));
     assert_eq!(radio_selected_arg(&menu1).as_deref(), Some("current-line"));
+    assert!(host.status_items()[STATUS_BAR_BLAME_ID].text.contains("Current Line"));
 
-    // 2. 通过状态栏直选命令切换至 commit-blocks
+    // 2. 通过底部 Blame 菜单直选命令切换至 commit-blocks；当前行有已提交 Blame 时同步暴露 4 个提交快捷操作
     plugin1
         .run_command("set-inline-blame-mode", &host.invocation(), Some("commit-blocks"))
         .unwrap();
     let decos_blocks = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())];
     assert_eq!(decos_blocks.len(), 2);
-    let menu2 = host.status_menu(STATUS_BAR_GIT_ID);
-    assert!(has_header(&menu2, "Current: Commit Blocks"));
+    let menu2 = host.status_menu(STATUS_BAR_BLAME_ID);
+    assert!(has_header(&menu2, "Current: Blocks 0ms"));
     assert_eq!(radio_selected_arg(&menu2).as_deref(), Some("commit-blocks"));
+    assert!(host.status_items()[STATUS_BAR_BLAME_ID].text.contains("Blocks 0ms"));
+    assert!(has_command(&menu2, "copy-line-commit-hash"));
+    assert!(has_command(&menu2, "show-commit-diff"));
+    assert!(has_command(&menu2, "open-commit-in-remote"));
+    assert!(has_command(&menu2, "open-in-remote"));
 
     // 3. 模拟 IDE 重启：创建全新插件实例并激活，应自动恢复 commit-blocks 而无需重设
     drop(plugin1);
     let _ = openidea_plugin::host::clear_decorations(INLINE_BLAME_SET_ID);
     let mut plugin2 = OiGitToolBox::default();
     plugin2.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
-    let menu_restarted = host.status_menu(STATUS_BAR_GIT_ID);
-    assert!(has_header(&menu_restarted, "Current: Commit Blocks"));
+    let menu_restarted = host.status_menu(STATUS_BAR_BLAME_ID);
+    assert!(has_header(&menu_restarted, "Current: Blocks 0ms"));
     assert_eq!(radio_selected_arg(&menu_restarted).as_deref(), Some("commit-blocks"));
 
     plugin2.handle_events(&[Event::FileOpened("/project/src/menu.rs".into())], &host.invocation());
     let decos_restored = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())];
     assert_eq!(decos_restored.len(), 2);
 
-    // 4. 切换为关闭状态 off，并验证重启后仍保持关闭
+    // 4. 切换为关闭状态 off：右侧状态栏按钮常驻并标注 Off，重启后仍保持关闭
     plugin2
         .run_command("set-inline-blame-mode", &host.invocation(), Some("off"))
         .unwrap();
     assert!(!host
         .styled_decorations()
         .contains_key(&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())));
-    let menu_off = host.status_menu(STATUS_BAR_GIT_ID);
+    let menu_off = host.status_menu(STATUS_BAR_BLAME_ID);
     assert!(has_header(&menu_off, "Current: Off"));
     assert_eq!(radio_selected_arg(&menu_off).as_deref(), Some("off"));
+    assert!(host.status_items()[STATUS_BAR_BLAME_ID].text.contains("Off"));
 
     drop(plugin2);
     let mut plugin3 = OiGitToolBox::default();
@@ -701,7 +717,7 @@ fn persists_blame_mode_and_reflects_selection_in_status_menu() {
         }],
         &host.invocation(),
     );
-    assert_eq!(radio_selected_arg(&host.status_menu(STATUS_BAR_GIT_ID)).as_deref(), Some("off"));
+    assert_eq!(radio_selected_arg(&host.status_menu(STATUS_BAR_BLAME_ID)).as_deref(), Some("off"));
 
     host.set_setting("inlineBlameDisplayMode", r#""all-lines""#);
     plugin3.handle_events(
@@ -712,9 +728,10 @@ fn persists_blame_mode_and_reflects_selection_in_status_menu() {
         &host.invocation(),
     );
     assert_eq!(
-        radio_selected_arg(&host.status_menu(STATUS_BAR_GIT_ID)).as_deref(),
+        radio_selected_arg(&host.status_menu(STATUS_BAR_BLAME_ID)).as_deref(),
         Some("all-lines")
     );
+    assert!(host.status_items()[STATUS_BAR_BLAME_ID].text.contains("All Lines 0ms"));
     assert_eq!(
         host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())].len(),
         3

@@ -99,6 +99,15 @@ impl InlineBlameDisplayMode {
             Self::AllLines => tr(zh, "全行预铺 0ms", "All Lines (0ms)"),
         }
     }
+
+    /// 用于底部状态栏按钮内联拼接的超短模式徽标。
+    pub fn badge_label(self, zh: bool) -> &'static str {
+        match self {
+            Self::CurrentLine => tr(zh, "仅当前行", "Current Line"),
+            Self::CommitBlocks => tr(zh, "提交块 0ms", "Blocks 0ms"),
+            Self::AllLines => tr(zh, "全行 0ms", "All Lines 0ms"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

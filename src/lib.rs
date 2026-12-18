@@ -95,21 +95,15 @@ impl OiGitToolBox {
         );
     }
 
-    /// 切换 Blame 模式或开关后，同步刷新行内装饰、状态栏菜单勾选状态及状态栏 Blame tooltip。
+    /// 切换 Blame 模式或开关后，同步刷新行内装饰与底部 `line-blame` 衍生菜单。
     fn refresh_blame_ui_and_menu(&mut self, ctx: &Invocation, cfg: &Config, zh: bool) {
         self.refresh_editor_blame_only(ctx, cfg, zh, true);
-        let blame_status = self.current_blame_status(cfg);
-        if let Some(project) = ctx.project() {
-            status::refresh_git_status_menu(
-                &self.status_tracker,
-                &project,
-                cfg,
-                self.autofetch.runtime_paused,
-                blame_status,
-                zh,
-            );
-        }
-        status::update_status_bar_blame(self.last_line_blame.as_ref(), blame_status, cfg, zh);
+        status::update_status_bar_blame(
+            self.last_line_blame.as_ref(),
+            self.current_blame_status(cfg),
+            cfg,
+            zh,
+        );
     }
 
     /// 直接设置并持久化行尾 Inline Blame 模式；无参数时弹出单选面板供用户选择。
@@ -185,7 +179,7 @@ impl OiGitToolBox {
             &format!(
                 "{}: {}",
                 tr(zh, "已保存 Inline Blame 模式", "Inline Blame mode saved"),
-                updated.label(zh)
+                updated.badge(zh)
             ),
         );
         Ok(())

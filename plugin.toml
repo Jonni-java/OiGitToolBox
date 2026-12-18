@@ -62,13 +62,11 @@ when = "editorFocus"
 id = "copy-line-commit-hash"
 title = "OiGitToolBox: Copy Current Line Commit Hash"
 category = "OiGitToolBox"
-when = "editorFocus"
 
 [[contributes.commands]]
 id = "show-commit-diff"
 title = "OiGitToolBox: Show Current Line Commit Changes"
 category = "OiGitToolBox"
-when = "editorFocus"
 
 [[contributes.commands]]
 id = "recent-branches"
@@ -109,7 +107,6 @@ category = "OiGitToolBox"
 id = "open-commit-in-remote"
 title = "OiGitToolBox: Open Current Line Commit in Remote"
 category = "OiGitToolBox"
-when = "editorFocus"
 
 [[contributes.commands]]
 id = "open-pr-url"
