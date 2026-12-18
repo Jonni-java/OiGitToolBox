@@ -7,10 +7,10 @@ Read this in [简体中文](README-zh.md).
 
 ## Features
 
-- **Inline Blame & Hover Details**: Current-line author, timestamp, and commit subject at line end, customizable foreground/background colors, blank-line hiding, large-file threshold, and rich Markdown hover cards with Issue links.
-- **Blame Actions & Commit Diff**: Inspect line blame details (`Shift+Alt+B`), copy commit hash, view changed files & native diffs for that commit, or open the commit remotely.
+- **Inline Blame & Hover Details**: Supports 3 display modes (`current-line`, 0ms `commit-blocks`, and 0ms `all-lines`), customizable foreground/background colors, blank-line hiding, large-file threshold, and rich Markdown hover cards with Issue links.
+- **Blame Actions & Commit Diff**: Inspect line blame details (`Shift+Alt+B`), or use the bottom `line-blame` anchored popup menu to switch & persist modes or copy commit hash, view changed files & native diffs, and open the commit remotely in one click.
 - **Code Vision (Inlay Hints)**: Optional cached last-change hints above classes, structs, and functions.
-- **Project View & Status Bar**: Displays current branch, ahead/behind counts (`arrows` / `compact` / `verbose`), uncommitted changes (`N Δ` / `∅`), HEAD tags, plus a rich Status Bar menu.
+- **Project View & Status Bar**: Displays current branch, ahead/behind counts (`arrows` / `compact` / `verbose`), uncommitted changes (`N Δ` / `∅`), and HEAD tags; includes a focused `git-status` menu (sync, branches, remote links) and a persistent `line-blame` mode/action menu.
 - **Auto Fetch & Behind Tracker**: Silent background `git fetch` on configurable intervals (1–480 min) with startup grace period, repo/remote exclusions, and branch-behind notifications.
 - **Commit Message Validation & Helpers**: Regex & required-Issue pre-commit checks (`CommitChecks`), built-in 40+ Gitmoji picker (`unicode` / `markdown`), and branch/Issue reference insertion.
 - **Branch & Tag Management**: Recent Branches switcher (`Shift+Alt+G`), Outdated & Merged Branch Cleanup (regular merge, squash-merge, cherry-pick, stale days), and Push Selected Tags.

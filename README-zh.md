@@ -9,13 +9,13 @@ OiGitToolBox 是专为 **OpenIDEA** 打造的 Git 全能效率增强插件（对
 ## 核心功能一览
 
 1. **行级 Inline Blame 与 Hover 详情**
-   - 在光标所在行行尾展示作者、时间与 Commit 摘要，支持大文件阈值保护、空白行隐藏、作者/日期多种格式及自定义前景色/背景色。
+   - 支持三种显示模式：**仅当前行（`current-line`）**、**提交块首行 0ms 预铺（`commit-blocks`）**、**全行 0ms 预铺（`all-lines`）**；支持大文件阈值保护、空白行隐藏、作者/日期多种格式及自定义前景色/背景色。
    - 鼠标悬停呈现 Markdown 详情卡（自动识别并超链接 Issue 编号，附带远程 Commit 跳转链接）。
-   - 支持快捷键 `Shift+Alt+B`（macOS `Shift+Option+B`）查看 Blame 详情菜单：复制 Hash、查看本次提交修改文件与 Diff、在浏览器打开提交或当前行。
+   - 点击底部状态栏 `line-blame` 组件可向上衍生专属菜单：一键单选切换并持久化保存 Blame 模式，或直接复制当前行 Hash、查看提交变更 Diff、在浏览器打开 Commit 或当前行；同时保留 `Shift+Alt+B`（macOS `Shift+Option+B`）快捷键。
    - 可选开启 **Code Vision**，在类、结构体、函数上方展示最近修改时间与 Issue 编号。
 2. **Project View 与底部状态栏增强**
    - 在项目文件树仓库节点旁显示：`当前分支 · ↑领先 ↓落后 · 未提交数 Δ / ∅ · 🏷 HEAD Tag`。
-   - 底部状态栏双组件：Git 状态 + 快捷操作下拉菜单、当前行 Blame 速览。
+   - 底部状态栏双组件：左侧 `git-status` 专注同步、分支与远程仓库快捷菜单；右侧 `line-blame` 常驻展示当前行 Blame 与当前模式，并挂载底部向上衍生操作菜单。
 3. **后台定时 Auto Fetch 与 Behind Tracker**
    - 按 1~480 分钟周期在后台静默执行 Fetch，支持启动宽限期、按仓库路径排除、按 Remote 名称排除；分支落后远端时自动弹出提醒。
 4. **Commit 规范校验与增强插入**
