@@ -1,0 +1,420 @@
+use openidea_plugin::commit::CommitChecks;
+use openidea_plugin::inlay_hints::{Document as InlayDocument, InlayHints};
+use openidea_plugin::mock::MockHost;
+use openidea_plugin::{
+    BlameLine, CommitDraft, CommitInfo, Error, Event, Plugin, Position, ProcessOutput,
+    Range, RepositoryInfo, RepositoryStatus,
+};
+
+use openidea_plugin_oi_gittoolbox::blame::INLINE_BLAME_SET_ID;
+use openidea_plugin_oi_gittoolbox::status::{PROJECT_TREE_SET_ID, STATUS_BAR_GIT_ID};
+use openidea_plugin_oi_gittoolbox::OiGitToolBox;
+
+fn sample_status(branch: &str, ahead: u32, behind: u32, changed: u32) -> RepositoryStatus {
+    RepositoryStatus {
+        root: "/project".into(),
+        branch: Some(branch.into()),
+        commit: Some("a1b2c3d4e5f6".into()),
+        upstream: Some(format!("origin/{branch}")),
+        ahead,
+        behind,
+        operation: None,
+        changed_files: changed,
+    }
+}
+
+#[test]
+fn renders_inline_blame_project_view_and_status_bar() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+    ]);
+    host.set_vcs_status(Some(sample_status("main", 2, 1, 3)));
+    host.set_vcs_remotes(&[("origin", "git@github.com:suncall/app.git")]);
+    host.set_vcs_reads(
+        vec![CommitInfo {
+            id: "a1b2c3d4e5f6".into(),
+            short_id: "a1b2c3d".into(),
+            author: "Jonni Yang".into(),
+            author_email: "jonni@suncall.net".into(),
+            date: 1_700_000_000,
+            subject: "feat: PROJ-101 init".into(),
+            body: "Detailed body".into(),
+            parents: vec![],
+        }],
+        "/project/src/Main.java",
+        vec![BlameLine {
+            line: 0,
+            commit: "a1b2c3d4e5f6".into(),
+            author: "Jonni Yang".into(),
+            date: 1_700_000_000,
+            summary: "feat: PROJ-101 init".into(),
+        }],
+        None,
+    );
+    host.open_editor("/project/src/Main.java", "java", "public class Main {}", &[(0, 0, 0, 0)]);
+
+    let mut plugin = OiGitToolBox::default();
+    plugin.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    plugin
+        .run_command("refresh-status", &host.invocation(), None)
+        .unwrap();
+
+    // 验证 Project View 装饰
+    let notes = host.file_notes();
+    let (note, _) = notes
+        .get(&(PROJECT_TREE_SET_ID.into(), "/project/".into()))
+        .or_else(|| notes.get(&(PROJECT_TREE_SET_ID.into(), "/project".into())))
+        .expect("project view note should exist");
+    assert!(note.contains("main"));
+    assert!(note.contains("↑2 ↓1"));
+    assert!(note.contains("3 Δ"));
+
+    // 验证状态栏菜单
+    let menu = host.status_menu(STATUS_BAR_GIT_ID);
+    assert!(!menu.is_empty());
+
+    // 验证 Inline Blame 装饰与 Hover
+    let decos = host.styled_decorations();
+    let items = decos
+        .get(&(INLINE_BLAME_SET_ID.into(), "/project/src/Main.java".into()))
+        .expect("inline blame decoration should exist");
+    assert_eq!(items.len(), 1);
+    assert!(items[0].after.as_deref().unwrap().contains("Jonni Yang"));
+    assert!(items[0]
+        .markdown_hover
+        .as_deref()
+        .unwrap()
+        .contains("github.com/suncall/app/commit/a1b2c3d4e5f6"));
+
+    // 切换隐藏 Inline Blame
+    plugin
+        .run_command("toggle-inline-blame", &host.invocation(), None)
+        .unwrap();
+    assert!(!host
+        .styled_decorations()
+        .contains_key(&(INLINE_BLAME_SET_ID.into(), "/project/src/Main.java".into())));
+}
+
+#[test]
+fn skips_inline_blame_on_blank_line_and_large_file() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+    ]);
+    host.set_setting("inlineBlameHideOnBlankLine", "true");
+    host.set_setting("inlineBlameMaxLines", "120");
+    host.set_vcs_reads(
+        vec![],
+        "/project/a.rs",
+        vec![
+            BlameLine {
+                line: 0,
+                commit: "11111111".into(),
+                author: "Alice".into(),
+                date: 1_700_000_000,
+                summary: "init".into(),
+            },
+            BlameLine {
+                line: 1,
+                commit: "11111111".into(),
+                author: "Alice".into(),
+                date: 1_700_000_000,
+                summary: "init".into(),
+            },
+        ],
+        None,
+    );
+    host.open_editor("/project/a.rs", "rust", "fn a() {}\n   \n", &[(1, 0, 1, 0)]);
+
+    let mut plugin = OiGitToolBox::default();
+    plugin
+        .run_command("refresh-status", &host.invocation(), None)
+        .unwrap();
+    assert!(!host
+        .styled_decorations()
+        .contains_key(&(INLINE_BLAME_SET_ID.into(), "/project/a.rs".into())));
+
+    // 超大文件不生成装饰
+    let big_text = "line\n".repeat(150);
+    host.open_editor("/project/a.rs", "rust", &big_text, &[(0, 0, 0, 0)]);
+    plugin
+        .run_command("refresh-status", &host.invocation(), None)
+        .unwrap();
+    assert!(!host
+        .styled_decorations()
+        .contains_key(&(INLINE_BLAME_SET_ID.into(), "/project/a.rs".into())));
+}
+
+#[test]
+fn triggers_behind_tracker_auto_fetch_and_project_close_warning() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "vcs.write",
+        "events",
+        "storage",
+    ]);
+    host.set_setting("autoFetchGraceSeconds", "0");
+    host.set_setting("autoFetchIntervalMinutes", "1");
+    host.set_vcs_status(Some(sample_status("main", 1, 0, 2)));
+
+    let mut plugin = OiGitToolBox::default();
+    plugin.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+
+    // 模拟 Scheduled 触发 Auto Fetch
+    plugin.handle_events(&[Event::Scheduled], &host.invocation());
+    assert_eq!(host.fetches(), 1);
+
+    // 模拟远端落后增加 -> Behind Tracker 通知
+    host.set_vcs_status(Some(sample_status("main", 1, 4, 2)));
+    plugin.handle_events(&[Event::VcsChanged("/project".into())], &host.invocation());
+    assert!(host
+        .project_notifications()
+        .iter()
+        .any(|(_, n)| n.notification.title.contains("Behind")));
+
+    // 模拟关闭项目 -> 提醒未提交与未推送
+    plugin.handle_events(&[Event::ProjectClosed("/project".into())], &host.invocation());
+    assert!(host
+        .notifications()
+        .iter()
+        .any(|n| n.body.contains("2 uncommitted") && n.body.contains("1 unpushed")));
+}
+
+#[test]
+fn validates_commits_and_inserts_gitmoji_and_branch_issue() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "vcs.write",
+        "events",
+        "storage",
+    ]);
+    host.set_setting("commitValidationEnabled", "true");
+    host.set_setting("commitValidationRegex", r#""^(✨ |:sparkles: )?(feat|fix): .+""#);
+    host.set_setting("commitValidationRequireIssue", "true");
+    host.set_setting(
+        "issueRules",
+        r#"[{"pattern":"PROJ-\\d+","urlTemplate":"https://jira.example.com/$0"}]"#,
+    );
+    host.set_vcs_status(Some(sample_status("feature/PROJ-77-auth", 0, 0, 1)));
+    host.set_commit_draft(Some(CommitDraft {
+        revision: 10,
+        message: "feat: login".into(),
+        amend: false,
+        changes: vec![],
+    }));
+
+    let mut plugin = OiGitToolBox::default();
+    let bad = CommitDraft {
+        revision: 1,
+        message: "wip".into(),
+        amend: false,
+        changes: vec![],
+    };
+    let problems = plugin.check("commit-message", &bad, &host.invocation()).unwrap();
+    assert_eq!(problems.len(), 2);
+
+    // 插入 Gitmoji（第 0 项 ✨）
+    host.answer_next_prompt(Some(&["0"]));
+    plugin
+        .run_command("commit-insert-gitmoji", &host.invocation(), None)
+        .unwrap();
+    assert_eq!(host.commit_draft().unwrap().message, "✨ feat: login");
+
+    // 插入从分支提取的 PROJ-77
+    host.answer_next_prompt(Some(&["PROJ-77"]));
+    plugin
+        .run_command("commit-insert-reference", &host.invocation(), None)
+        .unwrap();
+    assert_eq!(host.commit_draft().unwrap().message, "✨ feat: login PROJ-77");
+
+    let checked = plugin
+        .check("commit-message", &host.commit_draft().unwrap(), &host.invocation())
+        .unwrap();
+    assert!(checked.is_empty());
+}
+
+#[test]
+fn handles_remote_links_clipboard_navigation_and_first_push_pr() {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "clipboard",
+        "clipboard.read",
+        "events",
+        "storage",
+    ]);
+    host.set_vcs_repositories(vec![RepositoryInfo {
+        root: "/project".into(),
+        relative_path: "src/app.rs".into(),
+        branch: Some("feat/login".into()),
+        commit: Some("abc".into()),
+        upstream: None,
+        ahead: 0,
+        remotes: vec![("origin".into(), "git@github.com:suncall/oi.git".into())],
+    }]);
+    host.set_vcs_remotes(&[("origin", "git@github.com:suncall/oi.git")]);
+    host.open_editor("/project/src/app.rs", "rust", "fn main() {\n    println!();\n}\n", &[(1, 0, 1, 5)]);
+
+    let mut plugin = OiGitToolBox::default();
+    plugin
+        .run_command("open-in-remote", &host.invocation(), None)
+        .unwrap();
+    assert_eq!(
+        host.opened_urls(),
+        vec!["https://github.com/suncall/oi/blob/feat/login/src/app.rs#L2"]
+    );
+
+    plugin
+        .run_command("copy-remote-link", &host.invocation(), None)
+        .unwrap();
+    assert_eq!(
+        host.clipboard().as_deref(),
+        Some("https://github.com/suncall/oi/blob/feat/login/src/app.rs#L2")
+    );
+
+    // 剪贴板反向跳回本地行
+    host.set_clipboard(
+        Some("https://github.com/suncall/oi/blob/main/src/app.rs#L3"),
+        None,
+    );
+    plugin
+        .run_command("navigate-from-clipboard", &host.invocation(), None)
+        .unwrap();
+    assert_eq!(host.opened_locations(), vec![("/project/src/app.rs".into(), 2, 0)]);
+
+    // 首次 Push 触发 Create PR 通知
+    let mut no_up = sample_status("feat/pr", 0, 0, 0);
+    no_up.upstream = None;
+    host.set_vcs_status(Some(no_up));
+    plugin.handle_events(&[Event::VcsChanged("/project".into())], &host.invocation());
+
+    let with_up = sample_status("feat/pr", 0, 0, 0);
+    host.set_vcs_status(Some(with_up));
+    plugin.handle_events(&[Event::VcsChanged("/project".into())], &host.invocation());
+    assert!(host
+        .project_notifications()
+        .iter()
+        .any(|(_, n)| n.actions.iter().any(|a| a.command == "open-pr-url")));
+}
+
+#[test]
+fn handles_optional_process_git_graceful_degradation_and_execution() {
+    // 1. 未授予 process:git 时不崩溃，弹出授权引导
+    let denied_host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+    ]);
+    denied_host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+    let mut plugin = OiGitToolBox::default();
+    plugin
+        .run_command("push-selected-tags", &denied_host.invocation(), None)
+        .unwrap();
+    assert!(denied_host
+        .notifications()
+        .iter()
+        .any(|n| n.body.contains("process:git")));
+
+    // 2. 授予 process:git 时成功执行分支切换与标签推送
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+        "process:git",
+    ]);
+    host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+    host.set_vcs_remotes(&[("origin", "git@github.com:suncall/oi.git")]);
+    host.on_process("git", |args, _| {
+        let joined = args.join(" ");
+        if joined.contains("for-each-ref") {
+            Ok(ProcessOutput {
+                status: Some(0),
+                stdout: "feat/a\nmain\n".into(),
+                stderr: String::new(),
+            })
+        } else if joined.contains("tag --merged HEAD") {
+            Ok(ProcessOutput {
+                status: Some(0),
+                stdout: "v0.1.0\n".into(),
+                stderr: String::new(),
+            })
+        } else if joined.contains("tag --points-at HEAD") {
+            Ok(ProcessOutput {
+                status: Some(0),
+                stdout: "v0.1.0\n".into(),
+                stderr: String::new(),
+            })
+        } else {
+            Ok(ProcessOutput {
+                status: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    });
+
+    host.answer_next_prompt(Some(&["feat/a"]));
+    plugin
+        .run_command("recent-branches", &host.invocation(), None)
+        .unwrap();
+    assert!(host
+        .process_runs()
+        .iter()
+        .any(|r| r.args.ends_with(&["checkout".into(), "feat/a".into()])));
+
+    host.answer_next_prompt(Some(&["v0.1.0"]));
+    plugin
+        .run_command("push-selected-tags", &host.invocation(), None)
+        .unwrap();
+    assert!(host
+        .process_runs()
+        .iter()
+        .any(|r| r.args.ends_with(&["push".into(), "origin".into(), "v0.1.0".into()])));
+
+    // 验证 Code Vision Inlay Hints
+    host.set_setting("codeVisionEnabled", "true");
+    host.set_vcs_reads(
+        vec![],
+        "/project/src/lib.rs",
+        vec![BlameLine {
+            line: 0,
+            commit: "abcdef12".into(),
+            author: "Jonni".into(),
+            date: 1_700_000_000,
+            summary: "init".into(),
+        }],
+        None,
+    );
+    host.open_editor("/project/src/lib.rs", "rust", "pub fn demo() {}\n", &[(0, 0, 0, 0)]);
+    let mut plugin2 = OiGitToolBox::default();
+    plugin2
+        .run_command("refresh-status", &host.invocation(), None)
+        .unwrap();
+    let hints = plugin2.inlay_hints(
+        &InlayDocument {
+            path: "/project/src/lib.rs".into(),
+            language: "rust".into(),
+            version: 1,
+            text: "pub fn demo() {}\n".into(),
+        },
+        Range::new(Position::new(0, 0), Position::new(1, 0)),
+    );
+    assert_eq!(hints.len(), 1);
+    let _ = Error::Cancelled;
+}

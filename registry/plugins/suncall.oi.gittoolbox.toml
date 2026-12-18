@@ -1,0 +1,6 @@
+repository = "https://github.com/Jonni-java/OiGitToolBox"
+
+[[versions]]
+version = "0.1.0"
+package = "https://github.com/Jonni-java/OiGitToolBox/releases/download/v0.1.0/suncall.oi.gittoolbox-0.1.0.oiplugin"
+sha256 = "<fill-after-release>"
