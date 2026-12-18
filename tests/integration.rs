@@ -684,7 +684,14 @@ fn persists_blame_mode_and_reflects_selection_in_status_menu() {
     assert!(has_header(&menu_restarted, "Current: Blocks 0ms"));
     assert_eq!(radio_selected_arg(&menu_restarted).as_deref(), Some("commit-blocks"));
 
-    plugin2.handle_events(&[Event::FileOpened("/project/src/menu.rs".into())], &host.invocation());
+    // 重启后未重发 FileOpened 时，直接点击已打开文件触发 caret-moved(settled=false) 也能立即补齐预铺装饰
+    plugin2.handle_events(
+        &[Event::Other {
+            kind: "caret-moved".into(),
+            data: r#"{"path":"/project/src/menu.rs","line":1,"col":0,"settled":false}"#.into(),
+        }],
+        &host.invocation(),
+    );
     let decos_restored = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/menu.rs".into())];
     assert_eq!(decos_restored.len(), 2);
 

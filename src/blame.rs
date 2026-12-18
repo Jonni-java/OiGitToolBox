@@ -78,6 +78,13 @@ impl BlameCache {
         cfg.enabled && cfg.inline_blame_enabled && !self.runtime_inline_hidden
     }
 
+    /// 判断指定文件在当前缓存版本与显示模式下是否已完成预铺渲染。
+    pub fn is_prepopulated_for(&self, path: &str, mode: InlineBlameDisplayMode) -> bool {
+        self.last_prepopulated
+            .as_ref()
+            .is_some_and(|(p, _, ep, m)| p == path && *ep == self.epoch && *m == mode)
+    }
+
     /// 从 `host::storage` 加载上次持久化的显示模式与行尾开关状态，避免重启后重新设置。
     pub fn load_persisted_preferences(&mut self) {
         if let Ok(Some(raw)) = host::storage::get(STORAGE_BLAME_MODE_KEY)
@@ -510,7 +517,8 @@ pub fn update_editor_blame(
 }
 
 /// 高频 `CaretMoved` 专用极速入口：
-/// - `CommitBlocks` / `AllLines` 模式下不重绘编辑器装饰（真正 0ms 响应），仅在 `settled == true` 时刷新状态栏。
+/// - `CommitBlocks` / `AllLines` 模式下，若当前文件尚未预铺（例如 IDE 重启后直接点击恢复的已打开标签页），
+///   首次收到 `CaretMoved` 时补齐整文件预铺；此后移动均不重绘编辑器装饰（真正 0ms 响应），仅在 `settled == true` 时刷新状态栏。
 /// - `CurrentLine` 模式下，命中缓存时在 `settled == false` 阶段免 `editor.document()`、免 `vcs_log()` O(1) 秒出装饰；
 ///   在 `settled == true` 时再同步文档版本与惰性拉取完整 Commit Hover 信息。
 pub fn update_caret_blame_fast(
@@ -527,6 +535,25 @@ pub fn update_caret_blame_fast(
     let mode = cache.effective_mode(cfg);
 
     if mode != InlineBlameDisplayMode::CurrentLine {
+        // IDE 重启恢复已打开标签页时可能未重发 FileOpened；首次收到 CaretMoved 时补齐整文件预铺，
+        // 预铺完成后后续移动全部走 0ms 短路。
+        if cache.is_inline_effectively_enabled(cfg)
+            && !cache.is_prepopulated_for(path, mode)
+            && let Some(ed) = editor
+            && let Ok(doc) = ed.document()
+        {
+            return update_editor_blame(
+                cache,
+                project,
+                path,
+                &doc.text,
+                doc.version,
+                line0,
+                true,
+                cfg,
+                zh,
+            );
+        }
         if !settled {
             return BlameUpdate::Unchanged;
         }
