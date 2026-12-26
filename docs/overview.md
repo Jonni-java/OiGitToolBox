@@ -1,6 +1,6 @@
 # OiGitToolBox
 
-Git productivity suite for **OpenIDEA** (`v0.1.55+`, API `^1.18`), inspired by JetBrains IDEA's GitToolBox.
+Git productivity suite for **OpenIDEA** (`v0.1.56+`, API `^1.19`), inspired by JetBrains IDEA's GitToolBox.
 
 - **Inline Blame & Markdown Hover**: Supports 3 display modes (`current-line`, 0ms `commit-blocks`, and 0ms `all-lines`) with custom colors, blank-line hiding, large-file guard, and automatic `#123` / custom-rule Issue linkification.
 - **Anchored Bottom Blame Menu & Diff**: The bottom `line-blame` widget shows your current mode, switches & persists modes from an upward popup menu, and runs one-click actions (copy commit hash, inspect changed files & diffs, open commit/line remotely); `Shift+Alt+B` (`Shift+Option+B` on macOS) is also supported.

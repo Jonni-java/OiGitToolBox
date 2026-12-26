@@ -11,7 +11,7 @@ OiGitToolBox is an all-in-one Git productivity suite for **OpenIDEA** (inspired 
 - Mirror (GitCode): [gitcode.com/J_onni/OiGitToolBox](https://gitcode.com/J_onni/OiGitToolBox.git)
 - License: Apache-2.0
 - Version: 0.1.0
-- Compatibility: OpenIDEA `v0.1.55+` (Plugin API `^1.18`)
+- Compatibility: OpenIDEA `v0.1.56+` (Plugin API `^1.19`)
 - Platform: OpenIDEA only — not for JetBrains IDEA
 
 ## 1. What it solves
@@ -74,7 +74,7 @@ Any of these:
 2. **Package file**: Settings › Plugins gear menu → Install Plugin from Package File…, pick `suncall.oi.gittoolbox-0.1.0.oiplugin`.
 3. **Local folder**: Settings › Plugins gear menu → Install Plugin from Disk…, pick the project folder containing `plugin.toml` (an unsigned folder shows a warning).
 
-Requires OpenIDEA `v0.1.55` or newer (Plugin API `^1.18`).
+Requires OpenIDEA `v0.1.56` or newer (Plugin API `^1.19`).
 
 ## 4. Usage
 
@@ -114,13 +114,13 @@ Open **Settings › Plugins › OiGitToolBox** (supports **Global** and **This p
 - OpenIDEA only — not for JetBrains IDEA.
 - In `current-line` mode, OpenIDEA's host event pipeline applies built-in caret throttling (`~120–370ms`). Switch to **`Commit Blocks (0ms)`** or **`All Lines (0ms)`** from the bottom `line-blame` menu for instant 0ms movement.
 - Files exceeding the line threshold (default `5000`) skip inline blame rendering; pre-populated rendering is capped at `10,000` decorations per file.
-- Because `engines.openidea` targets `^1.18` for maximum backward compatibility (`host::open_settings` requires API `1.19+`), Settings cannot be opened directly from a status bar button and must be accessed via **Settings › Plugins › OiGitToolBox**.
+- Open **Settings › Plugins › OiGitToolBox** to configure the plugin. The status bar has no settings shortcut.
 
 ## 7. Troubleshooting
 
 | Symptom | What to do |
 |---|---|
-| Not visible in marketplace | Confirm IDE supports API `^1.18` (`v0.1.55+`); click **Rescan Plugins** in the Plugins gear menu |
+| Not visible in marketplace | Confirm IDE supports API `^1.19` (`v0.1.56+`); click **Rescan Plugins** in the Plugins gear menu |
 | Slight delay when moving lines | Expected in `current-line` due to host caret throttling — pick **Blocks 0ms** or **All Lines 0ms** from the bottom `line-blame` menu |
 | Branch/tag action asks for permission | Grant `process:git` (and `vcs.write` for Auto Fetch) in **Settings › Plugins › OiGitToolBox** |
 | Clipboard URL navigation misses file | Verify the remote URL host/path matches a remote configured in the open repository |

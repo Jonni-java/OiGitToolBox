@@ -8,7 +8,7 @@ homepage = "https://suncall.net"
 license = "Apache-2.0"
 change-notes-file = "docs/changelog.md"
 categories = ["vcs", "tools"]
-engines.openidea = "^1.18"
+engines.openidea = "^1.19"
 wasm = "dist/plugin.wasm"
 activation = [
   "on-startup-finished",
