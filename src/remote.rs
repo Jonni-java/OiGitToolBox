@@ -90,6 +90,38 @@ pub fn resolve_hosting(
         .map(|(_, platform, web_host)| (*platform, (*web_host).to_string()))
 }
 
+/// 把 Git 路径或引用按 UTF-8 字节编码。保留层级分隔符，文件名中的字面 % 必须编码。
+fn encode_path(path: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(HEX[(byte >> 4) as usize] as char);
+            encoded.push(HEX[(byte & 15) as usize] as char);
+        }
+    }
+    encoded
+}
+
+/// 只解码一层转义，遇到无效的十六进制或 UTF-8 时不猜测本地路径。
+fn decode_path(encoded: &str) -> Option<String> {
+    let mut bytes = encoded.bytes();
+    let mut decoded = Vec::with_capacity(encoded.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            decoded.push((high * 16 + low) as u8);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
 /// 解析 Git Remote URL（HTTPS / SSH / SCP 语法）为规范化托管仓库描述。
 pub fn parse_remote_url(raw: &str, custom: &[CustomHostingMapping]) -> Option<RemoteRepo> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -115,13 +147,25 @@ pub fn parse_remote_url(raw: &str, custom: &[CustomHostingMapping]) -> Option<Re
         return None;
     };
 
-    let host_only = host_with_port.split(':').next().unwrap_or(host_with_port);
-    let (platform, web_host) = resolve_hosting(host_only, custom)?;
+    let is_web = trimmed.starts_with("https://") || trimmed.starts_with("http://");
+    let (hostname, port) = match host_with_port.split_once(':') {
+        Some((host, port)) => (host, Some(port.parse::<u16>().ok()?)),
+        None => (host_with_port, None),
+    };
+    let (platform, mut web_host) = resolve_hosting(hostname, custom)?;
+    // SSH 的连接端口只对 Git 有效，HTTP(S) 的端口则是网页和 API 地址的一部分。
+    if is_web && let Some(port) = port {
+        web_host.push_str(&format!(":{port}"));
+    }
     let host_only = web_host.as_str();
-    let cleaned_path = raw_path
-        .trim_start_matches('/')
-        .trim_end_matches(".git")
-        .to_string();
+    let raw_path = if is_web {
+        raw_path.split(['?', '#']).next()?
+    } else {
+        raw_path
+    };
+    let raw_path = raw_path.trim_start_matches('/').trim_end_matches(".git");
+    // 仓库 URL 本身可能已经转义，统一为一次编码后再与文件路径拼接。
+    let cleaned_path = encode_path(&decode_path(raw_path).unwrap_or_else(|| raw_path.to_string()));
     if cleaned_path.is_empty() {
         return None;
     }
@@ -181,6 +225,7 @@ impl RemoteRepo {
 
     /// 生成远程 Commit 详情 URL。
     pub fn commit_url(&self, commit: &str) -> String {
+        let commit = encode_path(commit);
         match self.platform {
             HostingPlatform::GitHub | HostingPlatform::Gitee | HostingPlatform::GitCode => {
                 format!("{}/commit/{commit}", self.base_web_url)
@@ -201,10 +246,11 @@ impl RemoteRepo {
         rel_path: &str,
         lines: Option<(u32, u32)>,
     ) -> String {
-        let rel = rel_path.trim_start_matches('/');
+        let rel = encode_path(rel_path.trim_start_matches('/'));
         if rel.is_empty() {
             return self.repo_url();
         }
+        let git_ref = encode_path(git_ref);
         match self.platform {
             HostingPlatform::GitHub | HostingPlatform::Gitee | HostingPlatform::GitCode => {
                 let mut url = format!("{}/blob/{git_ref}/{rel}", self.base_web_url);
@@ -268,6 +314,7 @@ impl RemoteRepo {
 
     /// 生成首次 Push 后的 Create Pull Request / Merge Request 链接。
     pub fn create_pr_url(&self, branch: &str) -> String {
+        let branch = encode_path(branch);
         match self.platform {
             HostingPlatform::GitHub => format!("{}/compare/{branch}?expand=1", self.base_web_url),
             HostingPlatform::GitLab => {
@@ -329,11 +376,14 @@ impl RemoteRepo {
                 "https://api.gitcode.com/api/v5/repos/{}/issues/{number}",
                 self.path
             )),
-            HostingPlatform::GitLab => Some(format!(
-                "https://{}/api/v4/projects/{}/issues/{number}",
-                self.host,
-                self.path.replace('/', "%2F")
-            )),
+            HostingPlatform::GitLab => {
+                let (scheme, _) = self.base_web_url.split_once("://")?;
+                Some(format!(
+                    "{scheme}://{}/api/v4/projects/{}/issues/{number}",
+                    self.host,
+                    self.path.replace('/', "%2F")
+                ))
+            }
             _ => None,
         }
     }
@@ -410,68 +460,95 @@ pub fn parse_browser_file_link(
         None => (without_frag, None),
     };
 
-    for repo_info in repos {
-        let Some(remote) = resolve_primary_remote(&repo_info.remotes, custom) else {
-            continue;
-        };
-        let Some(rel_after_repo) = without_query.strip_prefix(&remote.base_web_url) else {
-            continue;
-        };
-        let rel_path = extract_rel_path(remote.platform, rel_after_repo, query)?;
-        let line_1based = extract_line_number(fragment, query).unwrap_or(1);
-        let root = repo_info.root.trim_end_matches('/');
-        let abs = format!("{root}/{}", rel_path.trim_start_matches('/'));
-        return Some(LocalTarget { absolute_path: abs, line_1based });
+    let mut best = None;
+    let mut matched_len = 0;
+    for repo in repos {
+        for (_, remote) in resolve_all_remotes(&repo.remotes, custom) {
+            let base = &remote.base_web_url;
+            let Some(rest) = without_query.strip_prefix(base) else {
+                continue;
+            };
+            if base.len() <= matched_len || (!rest.is_empty() && !rest.starts_with('/')) {
+                continue;
+            }
+            let Some(path) = extract_rel_path(remote.platform, rest, query, repo) else {
+                continue;
+            };
+            // 只允许仓库内的相对路径。解码后再次检查，避免错误跳到其他目录。
+            if path.contains(['\0', '\\'])
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                continue;
+            }
+            let root = repo.root.trim_end_matches('/');
+            best = Some(LocalTarget {
+                absolute_path: format!("{root}/{path}"),
+                line_1based: extract_line_number(fragment, query).unwrap_or(1),
+            });
+            matched_len = base.len();
+        }
     }
-    None
+    best
 }
 
+/// 按平台路由分离引用与路径。先处理查询和片段分隔符，再解码其中的路径值。
 fn extract_rel_path(
     platform: HostingPlatform,
     after_repo: &str,
     query: Option<&str>,
+    repo: &RepositoryInfo,
 ) -> Option<String> {
     let trimmed = after_repo.trim_start_matches('/');
-    match platform {
-        HostingPlatform::GitHub | HostingPlatform::Gitee | HostingPlatform::GitCode => {
-            // blob/<ref>/<path...> 或 tree/<ref>/<path...>
-            let rest = trimmed
+    let with_ref = match platform {
+        HostingPlatform::GitHub
+        | HostingPlatform::Gitee
+        | HostingPlatform::GitCode
+        | HostingPlatform::GitLab => {
+            let route = if platform == HostingPlatform::GitLab {
+                trimmed.strip_prefix("-/").unwrap_or(trimmed)
+            } else {
+                trimmed
+            };
+            route
                 .strip_prefix("blob/")
-                .or_else(|| trimmed.strip_prefix("tree/"))?;
-            let (_, path) = rest.split_once('/')?;
-            Some(path.to_string())
+                .or_else(|| route.strip_prefix("tree/"))?
         }
-        HostingPlatform::GitLab => {
-            let rest = trimmed
-                .strip_prefix("-/blob/")
-                .or_else(|| trimmed.strip_prefix("-/tree/"))
-                .or_else(|| trimmed.strip_prefix("blob/"))
-                .or_else(|| trimmed.strip_prefix("tree/"))?;
-            let (_, path) = rest.split_once('/')?;
-            Some(path.to_string())
-        }
-        HostingPlatform::Bitbucket => {
-            let rest = trimmed.strip_prefix("src/")?;
-            let (_, path) = rest.split_once('/')?;
-            Some(path.to_string())
-        }
-        HostingPlatform::BitbucketServer => {
-            trimmed.strip_prefix("browse/").map(str::to_string)
-        }
+        HostingPlatform::Bitbucket => trimmed.strip_prefix("src/")?,
+        HostingPlatform::BitbucketServer => return decode_path(trimmed.strip_prefix("browse/")?),
         HostingPlatform::Azure => {
-            let q = query?;
-            for pair in q.split('&') {
-                if let Some(val) = pair.strip_prefix("path=") {
-                    return Some(val.trim_start_matches('/').to_string());
-                }
-            }
-            None
+            let path = query?
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("path="))?;
+            let path = decode_path(&path.replace('+', " "))?;
+            return Some(path.strip_prefix('/').unwrap_or(&path).to_owned());
         }
         HostingPlatform::CodeCommit => {
-            // browse/refs/heads/<branch>/--/<path>
-            trimmed.split_once("/--/").map(|(_, p)| p.to_string())
+            let (_, path) = trimmed
+                .strip_prefix("browse/refs/heads/")?
+                .split_once("/--/")?;
+            return decode_path(path);
         }
+    };
+    // Git 分支也可包含斜杠。优先取本仓库匹配的最长引用，其他链接沿用单段引用规则。
+    let decoded = decode_path(with_ref)?;
+    let upstream = repo
+        .upstream
+        .as_deref()
+        .and_then(|s| s.split_once('/').map(|(_, name)| name));
+    let known = [repo.branch.as_deref(), repo.commit.as_deref(), upstream];
+    if let Some(path) = known
+        .into_iter()
+        .flatten()
+        .filter_map(|name| decoded.strip_prefix(name)?.strip_prefix('/'))
+        .min_by_key(|path| path.len())
+    {
+        return Some(path.to_owned());
     }
+    let (reference, path) = with_ref.split_once('/')?;
+    if reference.is_empty() {
+        return None;
+    }
+    decode_path(path)
 }
 
 fn extract_line_number(fragment: Option<&str>, query: Option<&str>) -> Option<u32> {
@@ -525,7 +602,9 @@ impl FileRemoteTarget {
             };
             return format!(
                 "{}/{tree}/{}/{}",
-                repo.base_web_url, self.git_ref, self.relative_path
+                repo.base_web_url,
+                encode_path(&self.git_ref),
+                encode_path(&self.relative_path)
             );
         }
         repo.file_url(&self.git_ref, &self.relative_path, self.line_range)
@@ -925,5 +1004,49 @@ mod tests {
         .unwrap();
         assert_eq!(target.absolute_path, "/workspace/app/src/main.rs");
         assert_eq!(target.line_1based, 42);
+    }
+
+    /// 将带端口的副远端、分支和特殊文件名一起往返，确保路径只编码、解码各一次。
+    #[test]
+    fn remote_urls_round_trip_special_paths_on_all_remotes() {
+        let source = "https://gitlab.example.test:8443/team/a%20b.git";
+        let remote = parse_remote_url(source, &[]).unwrap();
+        assert_eq!(
+            remote.base_web_url,
+            "https://gitlab.example.test:8443/team/a%20b"
+        );
+        assert_eq!(
+            remote.issue_api_url(42).as_deref(),
+            Some("https://gitlab.example.test:8443/api/v4/projects/team%2Fa%20b/issues/42")
+        );
+        let repos = [RepositoryInfo {
+            root: "/workspace/app".into(),
+            relative_path: String::new(),
+            branch: Some("feat/login#2".into()),
+            commit: None,
+            upstream: None,
+            ahead: 0,
+            remotes: vec![
+                ("origin".into(), "git@github.com:acme/app.git".into()),
+                ("backup".into(), source.into()),
+            ],
+        }];
+        let path = "C# 入门/docs?old&in+100%20ok.md";
+        let url = remote.file_url("feat/login#2", path, Some((2, 4)));
+        assert_eq!(
+            url,
+            "https://gitlab.example.test:8443/team/a%20b/-/blob/feat/login%232/C%23%20%E5%85%A5%E9%97%A8/docs%3Fold%26in%2B100%2520ok.md#L2-4"
+        );
+        for input in [url.clone(), url.replace("feat/login", "feat%2Flogin")] {
+            let target = parse_browser_file_link(&input, &repos, &[]).unwrap();
+            assert_eq!(target.absolute_path, format!("/workspace/app/{path}"));
+            assert_eq!(target.line_1based, 2);
+        }
+        for invalid in ["%2E%2E/out", "a/%00b", "%FF", "a/%GG"] {
+            let input = format!("https://github.com/acme/app/blob/main/{invalid}");
+            assert!(parse_browser_file_link(&input, &repos, &[]).is_none());
+        }
+        let ssh = parse_remote_url("ssh://git@gitlab.example.test:2222/team/app.git", &[]).unwrap();
+        assert_eq!(ssh.repo_url(), "https://gitlab.example.test/team/app");
     }
 }

@@ -629,6 +629,28 @@ fn project_view_directory_uses_tree_url_without_editor_lines() {
     );
 }
 
+/// 目录复制和预览应保留相同层级，井号、字面百分号和问号不能截断路径。
+#[test]
+fn project_directory_link_encodes_special_characters_once() {
+    let host = remote_menu_host();
+    let mut plugin = OiGitToolBox::default();
+    let path = "/project/C# 入门/100%20ok?";
+    host.add_dir(path);
+    host.select_paths(&[path]);
+    for command in ["copy-remote-link", "open-in-remote"] {
+        plugin
+            .run_command(command, &host.invocation(), Some(path))
+            .unwrap();
+    }
+    let expected =
+        "https://github.com/suncall/oi/tree/main/C%23%20%E5%85%A5%E9%97%A8/100%2520ok%3F";
+    assert_eq!(host.clipboard().as_deref(), Some(expected));
+    assert_eq!(
+        last_preview_payload(&host)["remotes"][0]["lineUrl"],
+        expected
+    );
+}
+
 /// 读取宿主收到的最后一条预览初始化消息，确认测试检查的是实际传给页面的数据。
 fn last_preview_payload(host: &MockHost) -> serde_json::Value {
     let messages = host.view_messages();
