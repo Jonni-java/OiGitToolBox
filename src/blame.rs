@@ -1749,21 +1749,21 @@ mod tests {
 
     #[test]
     fn formats_authors_and_inline_labels() {
-        assert_eq!(format_author("Jonni Yang", AuthorFormat::Full), "Jonni Yang");
-        assert_eq!(format_author("Jonni Yang", AuthorFormat::First), "Jonni");
-        assert_eq!(format_author("Jonni Yang", AuthorFormat::Last), "Yang");
-        assert_eq!(format_author("Jonni Yang", AuthorFormat::Initials), "JY");
+        assert_eq!(format_author("Alice Chen", AuthorFormat::Full), "Alice Chen");
+        assert_eq!(format_author("Alice Chen", AuthorFormat::First), "Alice");
+        assert_eq!(format_author("Alice Chen", AuthorFormat::Last), "Chen");
+        assert_eq!(format_author("Alice Chen", AuthorFormat::Initials), "AC");
 
         let cfg = Config::default();
         let line = BlameLine {
             line: 0,
             commit: "1234567890abcdef".into(),
-            author: "Jonni Yang".into(),
+            author: "Alice Chen".into(),
             date: 1_700_000_000 - 172_800,
             summary: "feat(blame): add inline blame".into(),
         };
         let label = format_inline_label(&line, &cfg, 1_700_000_000, false);
-        assert!(label.contains("Jonni Yang, 2 days ago · feat(blame): add inline blame"));
+        assert!(label.contains("Alice Chen, 2 days ago · feat(blame): add inline blame"));
 
         let uncomm = BlameLine {
             line: 1,

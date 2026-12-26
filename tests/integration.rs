@@ -41,8 +41,8 @@ fn renders_inline_blame_project_view_and_status_bar() {
         vec![CommitInfo {
             id: "a1b2c3d4e5f6".into(),
             short_id: "a1b2c3d".into(),
-            author: "Jonni Yang".into(),
-            author_email: "jonni@suncall.net".into(),
+            author: "Alice Chen".into(),
+            author_email: "alice@example.com".into(),
             date: 1_700_000_000,
             subject: "feat: PROJ-101 init".into(),
             body: "Detailed body".into(),
@@ -52,7 +52,7 @@ fn renders_inline_blame_project_view_and_status_bar() {
         vec![BlameLine {
             line: 0,
             commit: "a1b2c3d4e5f6".into(),
-            author: "Jonni Yang".into(),
+            author: "Alice Chen".into(),
             date: 1_700_000_000,
             summary: "feat: PROJ-101 init".into(),
         }],
@@ -86,7 +86,7 @@ fn renders_inline_blame_project_view_and_status_bar() {
         .get(&(INLINE_BLAME_SET_ID.into(), "/project/src/Main.java".into()))
         .expect("inline blame decoration should exist");
     assert_eq!(items.len(), 1);
-    assert!(items[0].after.as_deref().unwrap().contains("Jonni Yang"));
+    assert!(items[0].after.as_deref().unwrap().contains("Alice Chen"));
     assert!(items[0]
         .markdown_hover
         .as_deref()
@@ -919,7 +919,7 @@ fn handles_optional_process_git_graceful_degradation_and_execution() {
         vec![BlameLine {
             line: 0,
             commit: "abcdef12".into(),
-            author: "Jonni".into(),
+            author: "Alice".into(),
             date: 1_700_000_000,
             summary: "init".into(),
         }],
@@ -1474,7 +1474,7 @@ fn supports_zero_latency_prepopulated_modes_and_lazy_hover_details() {
             id: "c1111111".into(),
             short_id: "c111111".into(),
             author: "Alice".into(),
-            author_email: "alice@suncall.net".into(),
+            author_email: "alice@example.com".into(),
             date: 1_700_000_000,
             subject: "init block 1".into(),
             body: "Full commit body loaded lazily on settle".into(),
