@@ -13,4 +13,4 @@ sha256 = "1d338e5fccacd62bd6378b07060e887514a4327463795fdff9cc598c2bb92832"
 [[versions]]
 version = "0.2.0"
 package = "https://github.com/Jonni-java/OiGitToolBox/releases/download/v0.2.0/suncall.oi.gittoolbox-0.2.0.oiplugin"
-sha256 = "2a5dbec570387ace3abb6f397e4160da28fb0ca4672d7225808cc940cec4ebf8"
+sha256 = "c29e5b09b324b5c7cd2bd7e0fbd243e64268fe68772b7f19a93b6d35606feb57"
