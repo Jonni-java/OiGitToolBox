@@ -1,6 +1,6 @@
 id = "suncall.oi.gittoolbox"
 name = "OiGitToolBox"
-version = "0.1.1"
+version = "0.2.0"
 description = "Git productivity suite for OpenIDEA: inline blame, hover details, Project View & status bar indicators, auto fetch, behind tracker, commit checks & Gitmoji, branch cleanup, push tags, and multi-platform remote links. OpenIDEA only; not for JetBrains IDEA."
 description-file = "docs/overview.md"
 authors = ["SunCall (日出来电)"]

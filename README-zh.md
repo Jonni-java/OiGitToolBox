@@ -10,7 +10,7 @@ OiGitToolBox 是专为 **OpenIDEA** 打造的 Git 全能效率增强插件（对
 - 国内镜像 Gitee：[gitee.com/jonniyang/OiGitToolBox](https://gitee.com/jonniyang/OiGitToolBox.git)
 - 国内镜像 GitCode：[gitcode.com/J_onni/OiGitToolBox](https://gitcode.com/J_onni/OiGitToolBox.git)
 - 许可：Apache-2.0
-- 当前版本：0.1.0
+- 当前版本：0.2.0
 - 兼容要求：OpenIDEA `v0.1.56` 及以上（插件 API `^1.19`）
 - 平台：仅 OpenIDEA，不支持 JetBrains IDEA
 
@@ -74,7 +74,7 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 三种方式任选：
 
 1. **插件市场**：Settings › Plugins › Marketplace，搜索 **OiGitToolBox** 安装，按提示授予所需权限。
-2. **包文件**：Settings › Plugins 的齿轮菜单 → Install Plugin from Package File…，选择 `suncall.oi.gittoolbox-0.1.0.oiplugin`。
+2. **包文件**：Settings › Plugins 的齿轮菜单 → Install Plugin from Package File…，选择 `suncall.oi.gittoolbox-0.2.0.oiplugin`。
 3. **本地目录**：Settings › Plugins 的齿轮菜单 → Install Plugin from Disk…，选择包含 `plugin.toml` 的工程目录（未签名目录包会给出提示）。
 
 要求 OpenIDEA `v0.1.56` 及以上（插件 API `^1.19`）。

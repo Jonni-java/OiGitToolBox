@@ -10,7 +10,7 @@ OiGitToolBox is an all-in-one Git productivity suite for **OpenIDEA** (inspired 
 - Mirror (Gitee): [gitee.com/jonniyang/OiGitToolBox](https://gitee.com/jonniyang/OiGitToolBox.git)
 - Mirror (GitCode): [gitcode.com/J_onni/OiGitToolBox](https://gitcode.com/J_onni/OiGitToolBox.git)
 - License: Apache-2.0
-- Version: 0.1.0
+- Version: 0.2.0
 - Compatibility: OpenIDEA `v0.1.56+` (Plugin API `^1.19`)
 - Platform: OpenIDEA only — not for JetBrains IDEA
 
@@ -72,7 +72,7 @@ Inspecting commit history and managing daily Git tasks often requires switching 
 Any of these:
 
 1. **Marketplace**: Settings › Plugins › Marketplace, search for **OiGitToolBox**, install and review requested capabilities.
-2. **Package file**: Settings › Plugins gear menu → Install Plugin from Package File…, pick `suncall.oi.gittoolbox-0.1.0.oiplugin`.
+2. **Package file**: Settings › Plugins gear menu → Install Plugin from Package File…, pick `suncall.oi.gittoolbox-0.2.0.oiplugin`.
 3. **Local folder**: Settings › Plugins gear menu → Install Plugin from Disk…, pick the project folder containing `plugin.toml` (an unsigned folder shows a warning).
 
 Requires OpenIDEA `v0.1.56` or newer (Plugin API `^1.19`).

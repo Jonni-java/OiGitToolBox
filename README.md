@@ -4,8 +4,8 @@
 
 完整说明见：
 
-- 中文：[README-zh.md](README-zh.md)
-- English: [README-en.md](README-en.md)
+- [中文使用说明](https://github.com/Jonni-java/OiGitToolBox/blob/main/README-zh.md)
+- [English guide](https://github.com/Jonni-java/OiGitToolBox/blob/main/README-en.md)
 
 项目地址：
 
