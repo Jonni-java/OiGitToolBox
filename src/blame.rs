@@ -14,7 +14,7 @@ use crate::config::{
     compile_issue_rules, extract_issues, extract_issues_compiled, linkify_issues_markdown_compiled,
     tr, AuthorFormat, CompiledIssueRule, Config, DateFormat, InlineBlameDisplayMode, IssueRule,
 };
-use crate::git_cli::{notify_git_cli_error, run_git_in_repo};
+use crate::git_cli::{GitCliError, notify_git_cli_error, run_git_in_repo};
 use crate::remote::{choose_remote, resolve_all_remotes, resolve_primary_remote, RemoteRepo};
 use crate::time_fmt::{format_datetime, format_iso_date, format_relative, now_unix_secs};
 
@@ -1353,30 +1353,86 @@ pub fn show_commit_diff_command(
     show_commit_diff_for_hash(&project, &path, &blame.commit, zh)
 }
 
-/// 列出指定 Commit 修改的文件清单 `(状态, 相对路径)`。
-pub fn list_commit_changed_files(
+/// 预览与文件选择器共用一次 Git 扫描。改名的旧路径仅供本地读取父提交。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct CommitFileChange {
+    pub status: String,
+    pub path: String,
+    #[serde(skip)]
+    previous_path: Option<String>,
+}
+
+/// 读取提交相对父版本的文件变更。首次提交按空树比较，命令失败或记录不完整时返回错误。
+pub(crate) fn read_commit_changes(
     project: &Project,
     repo_root: &str,
     commit: &str,
-) -> Result<Vec<(String, String)>, crate::git_cli::GitCliError> {
+) -> Result<Vec<CommitFileChange>, GitCliError> {
     let output = run_git_in_repo(
         project,
         repo_root,
-        &["diff-tree", "--no-commit-id", "--name-status", "-r", commit],
+        &[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-status",
+            "--find-renames",
+            "-r",
+            "-z",
+            commit,
+            "--",
+        ],
     )?;
+    parse_commit_changes(&output)
+}
+
+/// Git 允许文件名含换行、制表符和首尾空格。只用 NUL 划分字段，拒绝截断的路径。
+fn parse_commit_changes(output: &str) -> Result<Vec<CommitFileChange>, GitCliError> {
+    let malformed =
+        || GitCliError::Failed("Incomplete git diff-tree --name-status -z output".into());
+    if !output.is_empty() && !output.ends_with('\0') {
+        return Err(malformed());
+    }
+    let mut fields = output.split_terminator('\0');
     let mut files = Vec::new();
-    for line in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let mut parts = line.splitn(2, '\t');
-        let status = parts.next().unwrap_or("M").trim();
-        let rel = parts.next().unwrap_or("").trim();
-        if !rel.is_empty() {
-            files.push((status.to_string(), rel.to_string()));
+    while let Some(status) = fields.next() {
+        if status.is_empty() {
+            return Err(malformed());
         }
+        let mut read_path = || {
+            fields
+                .next()
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(malformed)
+        };
+        let previous_path = if status.starts_with(['R', 'C']) {
+            Some(read_path()?)
+        } else {
+            None
+        };
+        files.push(CommitFileChange {
+            status: status.to_string(),
+            path: read_path()?,
+            previous_path,
+        });
     }
     Ok(files)
 }
 
-/// 打开指定 Commit 中单个变更文件的原生双栏 Diff。
+/// 兼容原有调用方，返回状态与相对路径。改名时使用新路径，读取错误原样返回。
+pub fn list_commit_changed_files(
+    project: &Project,
+    repo_root: &str,
+    commit: &str,
+) -> Result<Vec<(String, String)>, GitCliError> {
+    Ok(read_commit_changes(project, repo_root, commit)?
+        .into_iter()
+        .map(|file| (file.status, file.path))
+        .collect())
+}
+
+/// 按提交清单查找指定文件并打开双栏 Diff，保留原有的路径调用接口。
 pub fn show_commit_diff_for_file(
     project: &Project,
     repo_root: &str,
@@ -1384,26 +1440,73 @@ pub fn show_commit_diff_for_file(
     chosen_rel: &str,
     zh: bool,
 ) -> Result<(), Error> {
-    let short: String = commit.chars().take(8).collect();
-    let before = run_git_in_repo(project, repo_root, &["show", &format!("{commit}^:{chosen_rel}")]).ok();
-    let after = run_git_in_repo(project, repo_root, &["show", &format!("{commit}:{chosen_rel}")]).ok();
-    if before.is_none() && after.is_none() {
-        host::notify(
-            NotificationLevel::Warning,
-            "OiGitToolBox",
-            tr(zh, "无法读取该文件的提交内容（可能为二进制文件）", "Could not load file contents for diff"),
-        );
-        return Ok(());
+    match read_commit_changes(project, repo_root, commit) {
+        Ok(files) => {
+            if let Some(file) = files.iter().find(|file| file.path == chosen_rel) {
+                return show_change_diff(project, repo_root, commit, file, zh);
+            }
+            host::notify(
+                NotificationLevel::Warning,
+                "OiGitToolBox",
+                tr(
+                    zh,
+                    "该提交中未找到此文件变更",
+                    "File change not found in this commit",
+                ),
+            );
+        }
+        Err(err) => notify_git_cli_error(&err, zh),
     }
+    Ok(())
+}
+
+/// 按实际状态读取两侧内容。仅新增和删除允许缺少一侧，读取失败时提示并停止展示。
+pub(crate) fn show_change_diff(
+    project: &Project,
+    repo_root: &str,
+    commit: &str,
+    file: &CommitFileChange,
+    zh: bool,
+) -> Result<(), Error> {
+    let short: String = commit.chars().take(8).collect();
+    let old_path = file.previous_path.as_ref().unwrap_or(&file.path);
+    let load_sides = || -> Result<_, GitCliError> {
+        let left = (file.status != "A")
+            .then(|| {
+                run_git_in_repo(
+                    project,
+                    repo_root,
+                    &["show", &format!("{commit}^:{old_path}")],
+                )
+            })
+            .transpose()?;
+        let right = (file.status != "D")
+            .then(|| {
+                run_git_in_repo(
+                    project,
+                    repo_root,
+                    &["show", &format!("{commit}:{}", file.path)],
+                )
+            })
+            .transpose()?;
+        Ok((left, right))
+    };
+    let (left, right) = match load_sides() {
+        Ok(sides) => sides,
+        Err(err) => {
+            notify_git_cli_error(&err, zh);
+            return Ok(());
+        }
+    };
     host::open_file_diff(
         &FileDiff {
-            left: before,
-            right: after,
+            left,
+            right,
             left_label: Some(format!("{short}^")),
             right_label: Some(short),
-            title: Some(chosen_rel.to_string()),
+            title: Some(file.path.clone()),
         },
-        Some(chosen_rel),
+        Some(&file.path),
     )
 }
 
@@ -1419,7 +1522,7 @@ fn show_commit_diff_for_hash(
         .or_else(|| project.root().ok())
         .unwrap_or_default();
 
-    let files = match list_commit_changed_files(project, &repo_root, commit) {
+    let files = match read_commit_changes(project, &repo_root, commit) {
         Ok(f) => f,
         Err(err) => {
             notify_git_cli_error(&err, zh);
@@ -1427,8 +1530,8 @@ fn show_commit_diff_for_hash(
         }
     };
     let items: Vec<PickItem> = files
-        .into_iter()
-        .map(|(status, rel)| PickItem::new(&rel, &rel).description(&status))
+        .iter()
+        .map(|file| PickItem::new(&file.path, &file.path).description(&file.status))
         .collect();
     if items.is_empty() {
         host::notify(
@@ -1444,7 +1547,10 @@ fn show_commit_diff_for_hash(
     let Some(chosen_rel) = host::pick(&title, &items)? else {
         return Ok(());
     };
-    show_commit_diff_for_file(project, &repo_root, commit, &chosen_rel, zh)
+    let Some(file) = files.iter().find(|file| file.path == chosen_rel) else {
+        return Ok(());
+    };
+    show_change_diff(project, &repo_root, commit, file, zh)
 }
 
 /// Code Vision（Inlay Hints）：仅读取已缓存的 Blame 数据，绝对不阻塞编辑器编辑路径。
@@ -1570,6 +1676,15 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::config::IssueRule;
+
+    /// 不把进程的半条记录当成另一个文件名。
+    #[test]
+    fn diff_tree_requires_complete_nul_records() {
+        assert!(parse_commit_changes("").unwrap().is_empty());
+        for output in ["M\0file", "D\0", "R098\0old\0", "A\0\0", "\0bad\0"] {
+            assert!(parse_commit_changes(output).is_err(), "{output:?}");
+        }
+    }
 
     #[test]
     fn hover_cache_tracks_relative_time_language_and_size_limits() {

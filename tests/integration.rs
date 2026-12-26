@@ -661,6 +661,68 @@ fn last_preview_payload(host: &MockHost) -> serde_json::Value {
     message["payload"].take()
 }
 
+/// 首次提交、删除和跨目录改名需要读取不同的两侧，路径中的空白也是文件名的一部分。
+#[test]
+fn preview_diff_reads_exact_paths_and_only_existing_sides() {
+    let host = remote_menu_host().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+        "process:git",
+    ]);
+    host.on_process("git", |args, _| {
+        let output = match args[2].as_str() {
+            "diff-tree" => {
+                for flag in ["--root", "-z", "--find-renames"] {
+                    assert!(args.iter().any(|arg| arg == flag), "missing {flag}");
+                }
+                "A\0 首行 \0D\0旧文件\0R100\0目录/旧\t名\0新\n名.md\0"
+            }
+            "show" => match args[3].as_str() {
+                "bbbbbbbbbbbb: 首行 " => "初始",
+                "bbbbbbbbbbbb^:旧文件" => "删除前",
+                "bbbbbbbbbbbb^:目录/旧\t名" => "改名前",
+                "bbbbbbbbbbbb:新\n名.md" => "改名后",
+                other => panic!("unexpected path {other:?}"),
+            },
+            other => panic!("unexpected git command {other}"),
+        };
+        Ok(git_success(output))
+    });
+    host.select_paths(&["/project/b.rs"]);
+    let ctx = host.invocation();
+    let mut plugin = OiGitToolBox::default();
+    plugin
+        .run_command("open-in-remote", &ctx, Some("/project/b.rs"))
+        .unwrap();
+    let payload = last_preview_payload(&host);
+    let files = payload["commit"]["changedFiles"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    for (index, path) in [" 首行 ", "旧文件", "新\n名.md"].iter().enumerate() {
+        assert_eq!(files[index]["path"], *path);
+        let message = serde_json::json!({
+            "type": "open-diff", "commit": "bbbbbbbbbbbb", "path": path,
+        });
+        plugin
+            .handle(
+                "remote-preview",
+                ViewEvent::Message(message.to_string()),
+                &ctx,
+            )
+            .unwrap();
+    }
+    let diffs = host.opened_diffs();
+    assert_eq!(diffs.len(), 3);
+    assert_eq!(diffs[0].0.left, None);
+    assert_eq!(diffs[0].0.right.as_deref(), Some("初始"));
+    assert_eq!(diffs[1].0.left.as_deref(), Some("删除前"));
+    assert_eq!(diffs[1].0.right, None);
+    assert_eq!(diffs[2].0.left.as_deref(), Some("改名前"));
+    assert_eq!(diffs[2].0.right.as_deref(), Some("改名后"));
+}
+
 #[test]
 fn project_view_directory_preview_has_no_line_or_commit() {
     let host = remote_menu_host();

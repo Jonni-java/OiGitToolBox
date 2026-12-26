@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::blame::{
-    effective_issue_rules, is_uncommitted, list_commit_changed_files,
-    show_commit_diff_for_file, BlameCache,
+    BlameCache, effective_issue_rules, is_uncommitted, read_commit_changes, show_change_diff,
 };
 use crate::config::{compile_issue_rules, extract_issues_compiled, tr, Config};
 use crate::git_cli::GitCliError;
@@ -92,12 +91,7 @@ pub struct IssueLinkItem {
     pub number: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangedFileItem {
-    pub status: String,
-    pub path: String,
-}
+pub use crate::blame::CommitFileChange as ChangedFileItem;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -322,14 +316,8 @@ fn build_commit_preview(
     }
 
     let (changed_files, diff_requires_git_permission) =
-        match list_commit_changed_files(project, repo_root, &blame.commit) {
-            Ok(files) => (
-                files
-                    .into_iter()
-                    .map(|(status, path)| ChangedFileItem { status, path })
-                    .collect(),
-                false,
-            ),
+        match read_commit_changes(project, repo_root, &blame.commit) {
+            Ok(files) => (files, false),
             Err(GitCliError::PermissionDenied) => (Vec::new(), true),
             Err(GitCliError::Failed(_)) => (Vec::new(), false),
         };
@@ -437,8 +425,12 @@ pub fn handle_view_event(
             let _ = host::post_view_message(PREVIEW_DIALOG_ID, &reply.to_string());
         }
         IncomingMessage::OpenDiff { commit, path } => {
-            if let Some(project) = ctx.project() {
-                show_commit_diff_for_file(&project, &state.repo_root, &commit, &path, state.zh)?;
+            if let Some(project) = ctx.project()
+                && let Some(current) = state.payload.as_ref().and_then(|p| p.commit.as_ref())
+                && current.hash == commit
+                && let Some(file) = current.changed_files.iter().find(|f| f.path == path)
+            {
+                show_change_diff(&project, &state.repo_root, &commit, file, state.zh)?;
             }
         }
         IncomingMessage::FetchIssue {
