@@ -4,7 +4,7 @@ Git productivity suite for **OpenIDEA** (`v0.1.56+`, API `^1.19`), inspired by J
 
 - **Context menus**. Right-click in the editor or Project View and choose **OiGitToolBox**. Editor links include the current line or selection. Project View links point to the selected file or folder.
 - **Inline Blame & Markdown Hover** supports `current-line`, `commit-blocks` and `all-lines`, with custom colors, blank-line hiding, a large-file limit and links to issues from `#123` or custom rules.
-- **Anchored Bottom Blame Menu & Diff**: The bottom `line-blame` widget shows your current mode, switches & persists modes from an upward popup menu, and runs one-click actions (copy commit hash, inspect changed files & diffs, open commit/line remotely); `Shift+Alt+B` (`Shift+Option+B` on macOS) is also supported.
+- **Blame menu and commit diffs** — Press `Shift+Alt+Q` (`Shift+Option+Q` on macOS) to view blame details for the current line. The `line-blame` status bar button shows the current mode. Click it to change and save the mode, copy the commit hash, inspect changes or open the commit or line in the remote repository.
 - **Code Vision**: Optional cached Inlay Hints above declarations showing last modification time and Issue keys.
 - **Project View & Status Bar**: Branch, ahead/behind counts, uncommitted changes (`N Δ` / `∅`), HEAD tags, plus a focused `git-status` menu for sync, branches, and remote links.
 - **Auto Fetch & Behind Tracker** supports periodic fetch (1–480 min), a startup grace period, repository and remote exclusions, and branch-behind notifications. Fetch requires `vcs.write`. Remote exclusions also require `process:git`. The plugin skips fetch if either required permission is unavailable.

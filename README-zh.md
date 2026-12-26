@@ -85,11 +85,13 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 
 | 功能 | Windows / Linux | macOS | Find Action 命令名 |
 |---|---|---|---|
-| 查看当前行 Blame 详情 | `Shift+Alt+B` | `Shift+Option+B` | `Show Line Blame Details` |
+| 查看当前行 Blame 详情 | `Shift+Alt+Q` | `Shift+Option+Q` | `Show Line Blame Details` |
 | 切换最近使用的分支 | `Shift+Alt+G` | `Shift+Option+G` | `Switch Recent Branch` |
 | 在远程仓库打开当前文件/行 | `Shift+Alt+O` | `Shift+Option+O` | `Open in Remote Repository` |
 
-可在 **Settings › Keymap** 搜索 `OiGitToolBox` 修改或补充绑定，也可以通过 Find Action（macOS `⌘⇧A` / Windows & Linux `Ctrl+Shift+A`）执行全部 21 个命令。
+**从旧版升级**　0.2.0 将 Blame 详情的默认键从 `Shift+Alt+B` 改为 `Shift+Alt+Q`，让 OiCamelCase 可以用 B 反向转换。使用默认键的用户无需设置。若曾手动把 B 绑定给 Blame，请在 **设置 › 按键映射** 中搜索 `OiGitToolBox`，仅移除「查看当前行 Blame 详情」的 B 绑定并添加 Q。若不需要保留该命令的其他自定义键，也可右键选择「重置快捷键」。macOS 上用 Option 代替 Alt。
+
+内置键位和个人绑定优先。若快捷键已被占用，可在按键映射中另选组合，或通过查找操作（macOS `⌘⇧A` / Windows & Linux `Ctrl+Shift+A`）执行全部 21 个命令。
 
 ### 4.2 界面入口
 

@@ -8,7 +8,8 @@
 - Fixed stale commit hashes after unsaved edits and improved spacing next to end-of-line comments. Inline blame and Markdown hover details remain available.
 
 - The minimum supported version is OpenIDEA `v0.1.56` (plugin API `^1.19`), matching the WASM component.
-- Grouped four editor actions and three Project View actions under the **OiGitToolBox** context submenu. Removed the plugin name prefix from all 21 command titles. Command IDs, categories and shortcuts are unchanged.
+- Grouped four editor actions and three Project View actions under the **OiGitToolBox** context submenu. Removed the plugin name prefix from all 21 command titles. Command IDs and categories are unchanged.
+- Changed the default for **Show Line Blame Details** from `Shift+Alt+B` to `Shift+Alt+Q` (`Shift+Option+Q` on macOS) to avoid a conflict with backward cycling in OiCamelCase. Custom bindings are preserved. If you assigned B manually, adjust this command in **Settings › Keymap**.
 - Fixed remote links and previews in Project View using the current or last edited file. They now use the selected file or folder.
 - Fixed Show Line Blame Details becoming disabled when the context menu took focus. The command requires an active text editor and ignores cached locations from closed files.
 

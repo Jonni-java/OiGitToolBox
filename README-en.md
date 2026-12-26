@@ -83,11 +83,13 @@ Requires OpenIDEA `v0.1.56` or newer (Plugin API `^1.19`).
 
 | Action | Windows / Linux | macOS | Find Action |
 |---|---|---|---|
-| Show Line Blame Details | `Shift+Alt+B` | `Shift+Option+B` | `Show Line Blame Details` |
+| Show Line Blame Details | `Shift+Alt+Q` | `Shift+Option+Q` | `Show Line Blame Details` |
 | Switch Recent Branch | `Shift+Alt+G` | `Shift+Option+G` | `Switch Recent Branch` |
 | Open in Remote Repository | `Shift+Alt+O` | `Shift+Option+O` | `Open in Remote Repository` |
 
-All 21 commands are available via Find Action (macOS `⌘⇧A`, Windows/Linux `Ctrl+Shift+A`) and can be rebound in **Settings › Keymap** (search `OiGitToolBox`).
+**Upgrading to 0.2.0** — Show Line Blame Details moves from `Shift+Alt+B` to `Shift+Alt+Q`, leaving B free for OiCamelCase to cycle backward. The new default applies automatically. If you assigned B manually, search for `OiGitToolBox` in **Settings › Keymap**, remove only the B shortcut from **Show Line Blame Details** and add Q. To discard all custom shortcuts for that command, right-click it and choose **Reset Shortcuts**. Use Option for Alt on macOS.
+
+Built-in shortcuts and personal bindings take priority. If a shortcut is taken, choose another in Keymap or use Find Action (macOS `⌘⇧A`, Windows/Linux `Ctrl+Shift+A`) to run any of the 21 commands.
 
 ### 4.2 Context menus
 

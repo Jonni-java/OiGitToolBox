@@ -4,7 +4,7 @@
 
 - **右键菜单** 在编辑器或项目树中右键选择 **OiGitToolBox**。编辑器链接保留行号或选区，项目树链接指向所选文件或目录。
 - **行级 Inline Blame 与悬停详情卡**支持仅当前行（`current-line`）、提交块首行预铺（`commit-blocks`）、全行预铺（`all-lines`）三种模式，支持自定义配色、空白行隐藏、大文件保护与自动 `#123` 或自定义规则 Issue 超链接。
-- **底部衍生 Blame 菜单与提交对比**：底部 `line-blame` 按钮常驻展示当前模式，点击向上衍生菜单直接单选切换并持久化模式，或一键复制 Hash、查看提交修改 Diff、跳转远程仓库；同时支持 `Shift+Alt+B`（macOS `Shift+Option+B`）。
+- **Blame 菜单与提交对比**　按 `Shift+Alt+Q`（macOS `Shift+Option+Q`）查看当前行 Blame 详情。底部 `line-blame` 按钮显示当前模式，点击可切换并保存模式、复制提交哈希、查看提交差异或跳转远程仓库。
 - **Code Vision 变更提示**：可选在类/方法上方展示缓存的最近变更时间与 Issue 编号。
 - **Project View 与状态栏装饰**：项目树与底部状态栏展示分支名、领先/落后提交数、未提交变更数（`N Δ` / `∅`）、HEAD Tag，左侧 `git-status` 菜单聚焦同步、分支与远端链接。
 - **后台 Auto Fetch 与落后提醒**支持 1~480 分钟定时拉取、启动宽限期和排除指定仓库或远端。Fetch 需要 `vcs.write`，按远端排除还需要 `process:git`。缺少所需权限时跳过拉取。
