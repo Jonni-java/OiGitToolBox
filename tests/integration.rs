@@ -1888,8 +1888,16 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
         .unwrap();
     assert!(host.opened_urls().is_empty());
     assert_eq!(host.revealed_views(), vec!["remote-preview"]);
+    let preview = last_preview_payload(&host);
+    let preview_id = preview["previewId"].as_u64().unwrap();
+    assert_eq!(
+        preview["remotes"][1]["issueUrlTemplate"],
+        "https://gitee.com/jonniyang/OiGitToolBox/issues/$1"
+    );
     let msgs = host.view_messages();
-    assert!(msgs.iter().any(|(v, m)| v == "remote-preview" && m.contains("Support in-IDE preview dialog") == false && m.contains("f3c397b8aabb")));
+    assert!(msgs.iter().any(|(v, m)| v == "remote-preview"
+        && !m.contains("Support in-IDE preview dialog")
+        && m.contains("f3c397b8aabb")));
 
     // 弹框请求拉取 GitHub #128
     plugin
@@ -1906,20 +1914,72 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
         .iter()
         .any(|(v, m)| v == "remote-preview" && m.contains("Support in-IDE preview dialog")));
 
-    // 切换到 Gitee 远端且网络被拒时降级回传 issue-error，不崩溃
+    // 即使页面仍传入旧链接，Gitee 请求被拒时也只能回退到当前远端。
+    let mut second = serde_json::json!({
+        "type": "fetch-issue", "number": 128, "remote_index": 1,
+        "preview_id": preview_id, "request_id": 37,
+        "fallback_url": "https://github.com/Jonni-java/OiGitToolBox/issues/128"
+    });
     plugin
         .handle(
             "remote-preview",
-            ViewEvent::Message(
-                r#"{"type":"fetch-issue","number":128,"remote_index":1,"fallback_url":"https://gitee.com/jonniyang/OiGitToolBox/issues/128"}"#.into(),
-            ),
+            ViewEvent::Message(second.to_string()),
             &host.invocation(),
         )
         .unwrap();
-    assert!(host
-        .view_messages()
-        .iter()
-        .any(|(v, m)| v == "remote-preview" && m.contains("issue-error")));
+    let messages = host.view_messages();
+    let (view, raw) = messages.last().unwrap();
+    assert_eq!(view, "remote-preview");
+    let reply: serde_json::Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(reply["type"], "issue-error");
+    assert_eq!(
+        reply["fallbackUrl"],
+        "https://gitee.com/jonniyang/OiGitToolBox/issues/128"
+    );
+    assert_eq!(reply["previewId"], preview_id);
+    assert_eq!(reply["requestId"], 37);
+    assert_eq!(reply["remoteIndex"], 1);
+    plugin
+        .run_command("open-commit-in-remote", &host.invocation(), None)
+        .unwrap();
+    let next = last_preview_payload(&host);
+    assert_ne!(next["previewId"], preview_id);
+    let count = host.view_messages().len();
+    for (id, index) in [
+        (preview["previewId"].clone(), 1),
+        (next["previewId"].clone(), 9),
+    ] {
+        second["preview_id"] = id;
+        second["remote_index"] = index.into();
+        plugin
+            .handle(
+                "remote-preview",
+                ViewEvent::Message(second.to_string()),
+                &host.invocation(),
+            )
+            .unwrap();
+        assert_eq!(host.view_messages().len(), count);
+    }
+
+    // 自定义编号保留配置的外部工单地址，不能被改写为 GitHub 或 Gitee 链接。
+    host.set_setting(
+        "issueRules",
+        r##"[{"pattern":"#([0-9]+)","urlTemplate":"https://issues.example.test/t/$1"}]"##,
+    );
+    plugin.handle_events(
+        &[Event::Other {
+            kind: "settings-changed".into(),
+            data: r#"["issueRules"]"#.into(),
+        }],
+        &host.invocation(),
+    );
+    plugin
+        .run_command("open-commit-in-remote", &host.invocation(), None)
+        .unwrap();
+    let custom = last_preview_payload(&host);
+    let issue = &custom["commit"]["issues"][0];
+    assert_eq!(issue["url"], "https://issues.example.test/t/128");
+    assert!(issue["number"].is_null());
 
     // 关闭 remotePreviewInIde 时退回直接打开浏览器（无 origin 的多远端时弹出选择框）
     host.set_setting("remotePreviewInIde", "false");

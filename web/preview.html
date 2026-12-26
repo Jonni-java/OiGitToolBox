@@ -267,7 +267,8 @@
 <script>
 (function () {
   const api = window.openidea || null;
-  let state = { payload: null, mode: 'line', remoteIdx: 0, issueCache: {}, issueBox: null, copyMsg: '' };
+  const state = { payload: null, mode: 'line', remoteIdx: 0, issueCache: {}, issueBox: null, copyMsg: '' };
+  let nextRequestId = 0;
 
   function escapeHtml(s) {
     return String(s || '')
@@ -500,16 +501,28 @@
           render();
           return;
         }
-        state.issueBox = { loading: true, number: iss.number, fallbackUrl: iss.url };
+        const remote = state.payload.remotes[state.remoteIdx];
+        const fallbackUrl = remote.issueUrlTemplate?.replace('$1', String(iss.number)) || remote.baseWebUrl;
+        const requestId = ++nextRequestId;
+        state.issueBox = { loading: true, number: iss.number, fallbackUrl, requestId };
         render();
         send({
           type: 'fetch-issue',
           number: iss.number,
           remote_index: state.remoteIdx,
-          fallback_url: iss.url,
+          preview_id: state.payload.previewId,
+          request_id: requestId,
+          fallback_url: fallbackUrl,
         });
       };
     });
+  }
+
+  /** 仅接收本次预览、远端和点击对应的回复，切走再切回时旧请求也不能写入缓存。 */
+  function isPendingIssue(msg) {
+    const box = state.issueBox;
+    return box?.loading && msg.previewId === state.payload?.previewId &&
+      msg.remoteIndex === state.remoteIdx && msg.number === box.number && msg.requestId === box.requestId;
   }
 
   if (api && typeof api.onMessage === 'function') {
@@ -521,6 +534,7 @@
           state.mode = msg.payload.mode || 'line';
           state.remoteIdx = 0;
           state.issueBox = null;
+          state.issueCache = {};
           state.copyMsg = '';
           render();
         } else if (msg.type === 'copied') {
@@ -528,12 +542,12 @@
           state.copyMsg = msg.ok ? (zh ? '✓ 已复制' : '✓ Copied') : (msg.hint || 'Copy failed');
           render();
           setTimeout(() => { state.copyMsg = ''; render(); }, 1800);
-        } else if (msg.type === 'issue-detail') {
+        } else if (msg.type === 'issue-detail' && isPendingIssue(msg)) {
           const detail = { loading: false, ...msg };
-          state.issueCache[`${state.remoteIdx}:${msg.number}`] = detail;
+          state.issueCache[`${msg.remoteIndex}:${msg.number}`] = detail;
           state.issueBox = detail;
           render();
-        } else if (msg.type === 'issue-error') {
+        } else if (msg.type === 'issue-error' && isPendingIssue(msg)) {
           state.issueBox = {
             loading: false,
             number: msg.number,
@@ -542,7 +556,9 @@
           };
           render();
         }
-      } catch (_) {}
+      } catch (error) {
+        console.warn('OiGitToolBox preview message failed', error.name);
+      }
     });
   }
 

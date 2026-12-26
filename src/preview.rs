@@ -26,6 +26,7 @@ const MAX_ISSUE_BODY_CHARS: usize = 1200;
 #[derive(Default)]
 pub struct PreviewState {
     pub payload: Option<PreviewPayload>,
+    last_preview_id: u64,
     repo_root: String,
     file_path: String,
     line0: u32,
@@ -37,6 +38,7 @@ pub struct PreviewState {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewPayload {
+    pub preview_id: u64,
     pub mode: String,
     pub zh: bool,
     pub file_path: String,
@@ -65,6 +67,7 @@ pub struct RemoteOption {
     pub base_web_url: String,
     pub line_url: String,
     pub commit_url: String,
+    pub issue_url_template: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -110,7 +113,8 @@ enum IncomingMessage {
     FetchIssue {
         number: u64,
         remote_index: usize,
-        fallback_url: String,
+        preview_id: Option<u64>,
+        request_id: Option<u64>,
     },
 }
 
@@ -189,7 +193,11 @@ fn build_and_reveal_preview(
         }
     }
 
-    let primary_remote = target.remotes.first().map(|(_, r)| r);
+    let issue_remote = target
+        .remotes
+        .iter()
+        .map(|(_, r)| r)
+        .find(|repo| repo.issue_url_template().is_some());
     let commit_preview = blame_opt
         .as_ref()
         .filter(|b| !is_uncommitted(&b.commit))
@@ -201,7 +209,7 @@ fn build_and_reveal_preview(
                 &target.repo_root,
                 abs_path,
                 blame,
-                primary_remote,
+                issue_remote,
                 zh,
             )
         });
@@ -220,6 +228,7 @@ fn build_and_reveal_preview(
             base_web_url: repo.base_web_url.clone(),
             line_url: target.file_url(repo),
             commit_url: repo.commit_url(commit_hash_for_url),
+            issue_url_template: repo.issue_url_template(),
         })
         .collect();
 
@@ -234,7 +243,10 @@ fn build_and_reveal_preview(
     } else {
         read_context_lines(ctx, &project, abs_path, line0)
     };
+    // 同一弹框复用时也要区分预览，ready 只重发本次数据，不产生新编号。
+    state.last_preview_id = state.last_preview_id.wrapping_add(1);
     let payload = PreviewPayload {
+        preview_id: state.last_preview_id,
         mode: mode.to_string(),
         zh,
         file_path: display_path,
@@ -271,7 +283,7 @@ fn build_commit_preview(
     repo_root: &str,
     abs_path: &str,
     blame: &BlameLine,
-    primary_remote: Option<&RemoteRepo>,
+    issue_remote: Option<&RemoteRepo>,
     zh: bool,
 ) -> CommitPreview {
     let commit_detail: Option<CommitInfo> =
@@ -299,13 +311,19 @@ fn build_commit_preview(
 
     let now = now_unix_secs();
     let custom_rules = compile_issue_rules(&cfg.issue_rules);
-    let rules = effective_issue_rules(&custom_rules, primary_remote);
+    let rules = effective_issue_rules(&custom_rules, issue_remote);
+    let auto_template = issue_remote.and_then(RemoteRepo::issue_url_template);
     let mut issues = Vec::new();
     let mut seen_issues = HashSet::new();
     for text_part in [subject.as_str(), body.as_str()] {
         for m in extract_issues_compiled(text_part, &rules) {
             if seen_issues.insert(m.text.clone()) {
-                let number = parse_issue_number(&m.text);
+                // 自定义规则可能也匹配 #数字，外部工单链接不能改写为当前 Git 远端。
+                let number = parse_issue_number(&m.text).filter(|_| {
+                    auto_template.as_ref().is_some_and(|template| {
+                        template.replace("$1", m.text.trim_start_matches('#')) == m.url
+                    })
+                });
                 issues.push(IssueLinkItem {
                     text: m.text,
                     url: m.url,
@@ -436,31 +454,42 @@ pub fn handle_view_event(
         IncomingMessage::FetchIssue {
             number,
             remote_index,
-            fallback_url,
+            preview_id,
+            request_id,
         } => {
-            let reply = fetch_issue_reply(state, number, remote_index, &fallback_url);
-            let _ = host::post_view_message(PREVIEW_DIALOG_ID, &reply.to_string());
+            let Some(payload) = state.payload.as_ref() else {
+                return Ok(());
+            };
+            if preview_id.is_some_and(|id| id != payload.preview_id)
+                || !payload.commit.as_ref().is_some_and(|commit| {
+                    commit
+                        .issues
+                        .iter()
+                        .any(|issue| issue.number == Some(number))
+                })
+            {
+                return Ok(());
+            }
+            let Some((_, repo)) = state.remotes.get(remote_index) else {
+                return Ok(());
+            };
+            // 以本次预览的仓库为准，兼容旧页面请求，但不沿用页面提交的旧远端链接。
+            let fallback_url = repo
+                .issue_url_template()
+                .map(|url| url.replace("$1", &number.to_string()))
+                .unwrap_or_else(|| repo.repo_url());
+            let mut reply = fetch_issue_reply(repo, number, &fallback_url, state.zh);
+            reply["previewId"] = payload.preview_id.into();
+            reply["requestId"] = request_id.into();
+            reply["remoteIndex"] = remote_index.into();
+            host::post_view_message(PREVIEW_DIALOG_ID, &reply.to_string())?;
         }
     }
     Ok(())
 }
 
-fn fetch_issue_reply(
-    state: &PreviewState,
-    number: u64,
-    remote_index: usize,
-    fallback_url: &str,
-) -> Value {
-    let zh = state.zh;
-    let Some((_, repo)) = state.remotes.get(remote_index).or_else(|| state.remotes.first()) else {
-        return serde_json::json!({
-            "type": "issue-error",
-            "number": number,
-            "reason": tr(zh, "未找到对应的远程仓库", "No matching remote repository"),
-            "fallbackUrl": fallback_url,
-        });
-    };
-
+/// 仅请求已选远端。接口不支持、拒绝访问或响应无效时，返回该远端的浏览器入口。
+fn fetch_issue_reply(repo: &RemoteRepo, number: u64, fallback_url: &str, zh: bool) -> Value {
     let Some(api_url) = repo.issue_api_url(number) else {
         return serde_json::json!({
             "type": "issue-error",
@@ -471,7 +500,10 @@ fn fetch_issue_reply(
     };
 
     let mut req = HttpRequest::get(&api_url)
-        .header("User-Agent", "OiGitToolBox/0.1.1")
+        .header(
+            "User-Agent",
+            concat!("OiGitToolBox/", env!("CARGO_PKG_VERSION")),
+        )
         .header("Accept", "application/json");
     req.timeout_ms = Some(8_000);
 

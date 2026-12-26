@@ -114,6 +114,7 @@ Open **Settings › Plugins › OiGitToolBox** (supports **Global** and **This p
 | `vcs.write` | Optional | Medium | Background Auto Fetch & Fetch Now; safely skipped with guidance if denied |
 | `clipboard` / `clipboard.read` | Optional | Medium | Copy/read URLs and commit hashes; falls back to an input prompt if denied |
 | `process:git` | Optional | High | Run Git for filtered fetch, branch switching and cleanup, tag pushes, HEAD tags and commit diffs |
+| `net:ask` | Optional | Medium | Request access to the selected service when you click an issue. If denied, you can open the selected remote in your browser |
 
 ## 6. Known Limitations
 

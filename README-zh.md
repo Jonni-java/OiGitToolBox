@@ -123,6 +123,7 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 | `vcs.write` | 可选 | Medium | 后台定时 Fetch 与手动立即 Fetch；未授权时自动跳过并给出引导提示 |
 | `clipboard` / `clipboard.read` | 可选 | Medium | 复制/读取远程链接与 Hash；未授权时弹窗展示可手动复制的文本 |
 | `process:git` | 可选 | High | 按远端过滤 Fetch、分支切换与清理、Tag 推送、HEAD Tag 展示及提交文件 Diff 使用本机 Git |
+| `net:ask` | 可选 | Medium | 点击预览中的 Issue 时按需申请连接对应平台，拒绝后可在浏览器打开当前远端链接 |
 
 ## 六、已知限制
 
