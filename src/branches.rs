@@ -160,6 +160,14 @@ pub struct CleanupCandidate {
     pub reason: CleanupReason,
 }
 
+/// 保留扫描时的提交号，用于在用户确认后识别被更新或重建的同名分支。
+#[derive(Debug, PartialEq, Eq)]
+struct LocalBranch {
+    name: String,
+    committed_at: i64,
+    tip: String,
+}
+
 /// 命令：`branch-cleanup`（检测并交互清理已合并、Squash、Cherry-pick 与过期本地分支）。
 pub fn branch_cleanup_command(ctx: &Invocation, cfg: &Config, zh: bool) -> Result<(), Error> {
     let Some(project) = ctx.project() else {
@@ -179,7 +187,7 @@ pub fn branch_cleanup_command(ctx: &Invocation, cfg: &Config, zh: bool) -> Resul
         &st.root,
         &[
             "for-each-ref",
-            "--format=%(refname:short)|%(committerdate:unix)",
+            "--format=%(refname:strip=2)%09%(committerdate:unix)%09%(objectname)",
             "refs/heads/",
         ],
     ) {
@@ -190,33 +198,73 @@ pub fn branch_cleanup_command(ctx: &Invocation, cfg: &Config, zh: bool) -> Resul
         }
     };
 
-    let local_branches = parse_for_each_ref(&refs_raw);
-    let base_branch = resolve_base_branch(&project, &st.root, &cfg.branch_cleanup_base_branch, &local_branches)
-        .or_else(|| st.branch.clone())
-        .unwrap_or_else(|| "HEAD".into());
-
-    let merged_set = match run_git_in_repo(&project, &st.root, &["branch", "--merged", &base_branch]) {
-        Ok(out) => out
-            .lines()
-            .map(|l| l.trim().trim_start_matches('*').trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect::<HashSet<String>>(),
-        Err(_) => HashSet::new(),
+    let Some(local_branches) = parse_for_each_ref(&refs_raw) else {
+        host::notify(
+            NotificationLevel::Warning,
+            "OiGitToolBox",
+            tr(
+                zh,
+                "分支记录不完整，已停止清理",
+                "Incomplete branch data. Cleanup stopped.",
+            ),
+        );
+        return Ok(());
+    };
+    let base_branch = resolve_base_branch(&cfg.branch_cleanup_base_branch, &local_branches)
+        .or_else(|| st.branch.clone());
+    // 短名称可能优先解析到同名标签。显式指定本地分支，并保留合法的 Unicode 空白。
+    let base_ref = base_branch
+        .as_ref()
+        .map_or_else(|| "HEAD".into(), |name| format!("refs/heads/{name}"));
+    let merged_set = match run_git_in_repo(
+        &project,
+        &st.root,
+        &[
+            "branch",
+            "--merged",
+            &base_ref,
+            "--format=%(refname:strip=2)",
+        ],
+    ) {
+        Ok(out) => out.lines().map(str::to_owned).collect::<HashSet<_>>(),
+        Err(err) => {
+            notify_git_cli_error(&err, zh);
+            return Ok(());
+        }
     };
 
     let now = now_unix_secs();
     let stale_threshold_secs = (cfg.branch_cleanup_stale_days * 86_400) as i64;
     let exclusions = compile_exclusion_regexes(&cfg.branch_cleanup_exclusions);
+    if exclusions.len()
+        != cfg
+            .branch_cleanup_exclusions
+            .iter()
+            .filter(|p| !p.trim().is_empty())
+            .count()
+    {
+        host::notify(
+            NotificationLevel::Warning,
+            "OiGitToolBox",
+            tr(
+                zh,
+                "分支保护正则无效，已停止清理",
+                "Invalid protected branch regex. Cleanup stopped.",
+            ),
+        );
+        return Ok(());
+    }
 
     let mut candidates: Vec<CleanupCandidate> = Vec::new();
-    for (idx, (branch, commit_ts)) in local_branches.iter().enumerate() {
+    for (idx, snapshot) in local_branches.iter().enumerate() {
+        let branch = &snapshot.name;
         if task.is_cancelled() {
             return Ok(());
         }
         task.report(idx as u32, Some(local_branches.len() as u32), Some(branch));
 
         if Some(branch.as_str()) == st.branch.as_deref()
-            || branch == &base_branch
+            || Some(branch) == base_branch.as_ref()
             || is_protected_branch(branch, &exclusions)
         {
             continue;
@@ -230,7 +278,8 @@ pub fn branch_cleanup_command(ctx: &Invocation, cfg: &Config, zh: bool) -> Resul
             continue;
         }
 
-        if is_squash_merged(&project, &st.root, &base_branch, branch) {
+        let reference = format!("refs/heads/{branch}");
+        if is_squash_merged(&project, &st.root, &base_ref, &reference) {
             candidates.push(CleanupCandidate {
                 branch: branch.clone(),
                 reason: CleanupReason::Squashed,
@@ -238,7 +287,7 @@ pub fn branch_cleanup_command(ctx: &Invocation, cfg: &Config, zh: bool) -> Resul
             continue;
         }
 
-        if is_cherry_picked(&project, &st.root, &base_branch, branch) {
+        if is_cherry_picked(&project, &st.root, &base_ref, &reference) {
             candidates.push(CleanupCandidate {
                 branch: branch.clone(),
                 reason: CleanupReason::CherryPicked,
@@ -246,7 +295,7 @@ pub fn branch_cleanup_command(ctx: &Invocation, cfg: &Config, zh: bool) -> Resul
             continue;
         }
 
-        let age = now.saturating_sub(*commit_ts);
+        let age = now.saturating_sub(snapshot.committed_at);
         if age >= stale_threshold_secs {
             candidates.push(CleanupCandidate {
                 branch: branch.clone(),
@@ -299,11 +348,33 @@ pub fn branch_cleanup_command(ctx: &Invocation, cfg: &Config, zh: bool) -> Resul
     let mut deleted = 0usize;
     let mut errors = Vec::new();
     for branch in selected {
-        let needs_force = candidates
-            .iter()
-            .find(|c| c.branch == branch)
-            .is_some_and(|c| c.reason.needs_force());
-        let flag = if needs_force { "-D" } else { "-d" };
+        let Some(candidate) = candidates.iter().find(|c| c.branch == branch) else {
+            continue;
+        };
+        let Some(snapshot) = local_branches.iter().find(|b| b.name == branch) else {
+            continue;
+        };
+        // 选择和二次确认期间可能有新的提交，不能把旧的合并/过期判断用于新分支头。
+        let reference = format!("refs/heads/{branch}");
+        match run_git_in_repo(&project, &st.root, &["rev-parse", "--verify", &reference]) {
+            Ok(tip) if tip.trim() == snapshot.tip => {}
+            Ok(_) => {
+                errors.push(format!(
+                    "{branch}: {}",
+                    tr(zh, "分支已更新，已跳过", "Branch changed, skipped")
+                ));
+                continue;
+            }
+            Err(err) => {
+                errors.push(format!("{branch}: {}", err.to_user_message(zh)));
+                continue;
+            }
+        }
+        let flag = if candidate.reason.needs_force() {
+            "-D"
+        } else {
+            "-d"
+        };
         match run_git_in_repo(&project, &st.root, &["branch", flag, &branch]) {
             Ok(_) => deleted += 1,
             Err(err) => errors.push(format!("{branch}: {}", err.to_user_message(zh))),
@@ -445,27 +516,36 @@ pub fn push_selected_tags_command(ctx: &Invocation, zh: bool) -> Result<(), Erro
     Ok(())
 }
 
-fn parse_for_each_ref(raw: &str) -> Vec<(String, i64)> {
+/// Git 引用名允许竖线但不允许制表符。任一记录无法可靠还原时中止整次扫描，避免误判过期。
+fn parse_for_each_ref(raw: &str) -> Option<Vec<LocalBranch>> {
     raw.lines()
-        .filter_map(|line| {
-            let (name, ts) = line.trim().split_once('|')?;
-            let ts_val = ts.trim().parse::<i64>().unwrap_or(0);
-            Some((name.trim().to_string(), ts_val))
+        .map(|line| {
+            let (name, rest) = line.split_once('\t')?;
+            let (timestamp, tip) = rest.split_once('\t')?;
+            if name.is_empty()
+                || name.starts_with('-')
+                || name.contains('\u{fffd}')
+                || !matches!(tip.len(), 40 | 64)
+                || !tip.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            Some(LocalBranch {
+                name: name.into(),
+                committed_at: timestamp.parse().ok()?,
+                tip: tip.into(),
+            })
         })
         .collect()
 }
 
-fn resolve_base_branch(
-    _project: &Project,
-    _root: &str,
-    configured: &str,
-    local_branches: &[(String, i64)],
-) -> Option<String> {
-    if !configured.is_empty() && local_branches.iter().any(|(b, _)| b == configured) {
+/// 优先选用实际存在的配置基准分支，找不到常见基准时由调用方回退到当前分支。
+fn resolve_base_branch(configured: &str, local_branches: &[LocalBranch]) -> Option<String> {
+    if !configured.is_empty() && local_branches.iter().any(|b| b.name == configured) {
         return Some(configured.to_string());
     }
     for candidate in ["main", "master", "develop"] {
-        if local_branches.iter().any(|(b, _)| b == candidate) {
+        if local_branches.iter().any(|b| b.name == candidate) {
             return Some(candidate.to_string());
         }
     }
@@ -542,8 +622,16 @@ mod tests {
 
     #[test]
     fn parses_for_each_ref_lines() {
-        let raw = "main|1700000000\nfeat/a|1695000000\n";
-        let parsed = parse_for_each_ref(raw);
-        assert_eq!(parsed, vec![("main".into(), 1700000000), ("feat/a".into(), 1695000000)]);
+        let tip = "a".repeat(40);
+        let raw = format!("main\t1700000000\t{tip}\nfeat/a|ready\t1695000000\t{tip}\n");
+        let parsed = parse_for_each_ref(&raw).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "main");
+        assert_eq!(parsed[0].committed_at, 1700000000);
+        assert_eq!(parsed[1].name, "feat/a|ready");
+        assert_eq!(parsed[1].committed_at, 1695000000);
+        assert_eq!(parsed[1].tip, tip);
+        assert!(parse_for_each_ref(&format!("{raw}feat\tbad\t{tip}")).is_none());
+        assert!(parse_for_each_ref("feat\t1700000000\tshort").is_none());
     }
 }

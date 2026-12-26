@@ -192,6 +192,133 @@ fn triggers_behind_tracker_auto_fetch_and_project_close_warning() {
         .any(|n| n.body.contains("2 uncommitted") && n.body.contains("1 unpushed")));
 }
 
+/// 构造隔离的成功进程响应，所有 Git 写操作只检查命令参数。
+fn git_success(stdout: &str) -> ProcessOutput {
+    ProcessOutput {
+        status: Some(0),
+        stdout: stdout.into(),
+        stderr: String::new(),
+    }
+}
+
+/// 分支名中的竖线不能变成字段分隔符，确认期间移动的分支必须保留。
+#[test]
+fn cleanup_preserves_exact_ref_and_rechecks_tip_after_confirmation() {
+    for (confirmed, changed) in [(false, false), (true, true), (true, false)] {
+        let host =
+            MockHost::install().with_capabilities(&["vcs.read", "project.read", "process:git"]);
+        host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+        host.on_process("git", move |args, _| {
+            let tip = "a".repeat(40);
+            let output = match args[2].as_str() {
+                "for-each-ref" => {
+                    format!("main\t1700000000\t{tip}\nfeat|ready\t1700000000\t{tip}\n")
+                }
+                "branch" if args[3] == "--merged" => {
+                    assert_eq!(args[4], "refs/heads/main");
+                    assert_eq!(args[5], "--format=%(refname:strip=2)");
+                    "main\nfeat|ready\n".into()
+                }
+                "rev-parse" => {
+                    assert_eq!(args.last().unwrap(), "refs/heads/feat|ready");
+                    if changed { "b".repeat(40) } else { tip }
+                }
+                "branch" => String::new(),
+                other => panic!("unexpected git command {other}"),
+            };
+            Ok(git_success(&output))
+        });
+        host.answer_next_prompt(Some(&["feat|ready"]));
+        if confirmed {
+            host.answer_next_prompt(Some(&["ok"]));
+        }
+        let mut plugin = OiGitToolBox::default();
+        plugin
+            .run_command("branch-cleanup", &host.invocation(), None)
+            .unwrap();
+        let commands = host.process_runs();
+        assert_eq!(commands.iter().any(|r| r.args[2] == "rev-parse"), confirmed);
+        let deletes: Vec<_> = commands
+            .iter()
+            .filter(|r| r.args[2] == "branch" && r.args[3] != "--merged")
+            .collect();
+        assert_eq!(deletes.len(), usize::from(confirmed && !changed));
+        for delete in deletes {
+            assert_eq!(delete.args[3], "-d");
+            assert_eq!(delete.args.last().unwrap(), "feat|ready");
+        }
+    }
+}
+
+/// Git 允许分支名使用全角空格，去除首尾空格或误用同名标签都会选错分支。
+#[test]
+fn cleanup_uses_exact_local_references_for_merge_checks() {
+    let host = MockHost::install().with_capabilities(&["vcs.read", "project.read", "process:git"]);
+    host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+    host.on_process("git", |args, _| {
+        let tip = "e".repeat(40);
+        let output = match args[2].as_str() {
+            "for-each-ref" => format!("main\t1700000000\t{tip}\nfeat\t4102444800\t{tip}\n"),
+            "branch" if args[3] == "--merged" => "main\n　feat\n".into(),
+            "merge-base" | "cherry" => {
+                assert_eq!(&args[3..], ["refs/heads/main", "refs/heads/feat"]);
+                String::new()
+            }
+            other => panic!("unexpected git command {other}"),
+        };
+        Ok(git_success(&output))
+    });
+    let mut plugin = OiGitToolBox::default();
+    plugin
+        .run_command("branch-cleanup", &host.invocation(), None)
+        .unwrap();
+    assert!(host.process_runs().iter().any(|r| r.args[2] == "cherry"));
+    assert!(
+        host.notifications()
+            .iter()
+            .any(|n| n.body.contains("No merged or stale branches"))
+    );
+}
+
+/// 异常扫描、不可用的保护规则或候选分支发生变化，都不能继续强制清理。
+#[test]
+fn cleanup_stops_on_invalid_data_and_moved_stale_branches() {
+    for case in ["truncated", "invalid-rule", "merged-failed", "moved"] {
+        let host =
+            MockHost::install().with_capabilities(&["vcs.read", "project.read", "process:git"]);
+        host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+        if case == "invalid-rule" {
+            host.set_setting("branchCleanupExclusions", r#"["["]"#);
+        }
+        host.on_process("git", move |args, _| {
+            let tip = "a".repeat(40);
+            let output = match args[2].as_str() {
+                "for-each-ref" if case == "truncated" => format!("main\t1700000000\t{tip}\nold\t"),
+                "for-each-ref" => format!("main\t1700000000\t{tip}\nold\t1600000000\t{tip}\n"),
+                "branch" if args[3] == "--merged" && case == "merged-failed" => {
+                    return Err(Error::Failed("cannot read merged branches".into()));
+                }
+                "branch" if args[3] == "--merged" => "main\n".into(),
+                "merge-base" | "cherry" if case == "moved" => String::new(),
+                "rev-parse" if case == "moved" => "b".repeat(40),
+                other => panic!("unexpected git command {other} in {case}"),
+            };
+            Ok(git_success(&output))
+        });
+        host.answer_next_prompt(Some(&["old"]));
+        host.answer_next_prompt(Some(&["ok"]));
+        let mut plugin = OiGitToolBox::default();
+        plugin
+            .run_command("branch-cleanup", &host.invocation(), None)
+            .unwrap();
+        assert_eq!(
+            host.process_runs().iter().any(|r| r.args[2] == "rev-parse"),
+            case == "moved"
+        );
+        assert!(!host.notifications().is_empty(), "{case}");
+    }
+}
+
 #[test]
 fn validates_commits_and_inserts_gitmoji_and_branch_issue() {
     let host = MockHost::install().with_capabilities(&[
