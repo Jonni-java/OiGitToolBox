@@ -169,7 +169,7 @@ fn build_and_reveal_preview(
         None
     } else {
         cache
-            .get_or_fetch_line(&project, abs_path, line0)
+            .line_for_command(ctx, &project, abs_path, line0)
             .ok()
             .flatten()
     };

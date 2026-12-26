@@ -309,15 +309,39 @@ impl BlameCache {
         }
     }
 
+    /// 命令可能早于光标停稳到达。仅核对目标编辑器的版本，失焦时重新获取归属，避免返回旧提交。
+    pub(crate) fn line_for_command(
+        &mut self,
+        ctx: &Invocation,
+        project: &Project,
+        path: &str,
+        line0: u32,
+    ) -> Result<Option<BlameLine>, Error> {
+        let version = ctx
+            .editor()
+            .filter(|editor| editor.path() == path)
+            .map(|editor| editor.document().map(|doc| doc.version))
+            .transpose()?;
+        if self
+            .get_cached_entry(path)
+            .is_some_and(|entry| version.is_none() || entry.doc_version != version)
+        {
+            self.invalidate_file(path);
+        }
+        let blame = self.get_or_fetch_line(project, path, line0)?;
+        if let Some(entry) = self.entries.get_mut(path) {
+            entry.doc_version = version;
+        }
+        Ok(blame)
+    }
+
+    /// 从已校验的缓存或宿主读取指定行，未找到返回空值，宿主错误原样上报。
     pub fn get_or_fetch_line(
         &mut self,
         project: &Project,
         path: &str,
         line0: u32,
     ) -> Result<Option<BlameLine>, Error> {
-        if let Some(line) = self.get_cached_line(path, line0) {
-            return Ok(Some(line.clone()));
-        }
         self.ensure_file_cached(project, path)?;
         Ok(self.get_cached_line(path, line0).cloned())
     }
@@ -730,7 +754,7 @@ pub fn update_editor_blame(
 
 /// 处理宿主发来的光标事件，返回行尾及状态栏的刷新结果。
 /// 单行模式在移动时直接读缓存，停稳后校验文档版本并补齐可见行的悬停详情。
-/// 预铺模式仅在缺少整份文件的装饰时补绘。隐藏时只在停稳后更新已启用的状态栏。
+/// 预铺模式仅在装饰缺失或文档版本变化时重绘。隐藏时只在停稳后更新已启用的状态栏。
 pub fn update_caret_blame_fast(
     cache: &mut BlameCache,
     project: &Project,
@@ -750,32 +774,24 @@ pub fn update_caret_blame_fast(
             return BlameUpdate::Unchanged;
         }
     } else if mode != InlineBlameDisplayMode::CurrentLine {
-        // IDE 重启恢复已打开标签页时可能未重发 FileOpened；首次收到 CaretMoved 时补齐整文件预铺，
-        // 预铺完成后后续移动全部走 0ms 短路。
-        if !cache.is_prepopulated_for(path, mode)
-            && let Some(ed) = editor
-            && let Ok(doc) = ed.document()
-        {
-            return update_editor_blame(
-                cache,
-                project,
-                path,
-                &doc.text,
-                doc.version,
-                line0,
-                true,
-                cfg,
-                zh,
-            );
-        }
-        if !settled {
+        // 移动中复用预铺结果。停稳时复查未保存的编辑，同版本仍会命中整份装饰缓存。
+        if !settled && cache.is_prepopulated_for(path, mode) {
             return BlameUpdate::Unchanged;
         }
-        let line_blame = cache
-            .get_cached_line(path, line0)
-            .cloned()
-            .or_else(|| fetch_line_blame_quiet(cache, project, path, line0));
-        return BlameUpdate::Updated(line_blame);
+        let Some(doc) = editor.and_then(|ed| ed.document().ok()) else {
+            return BlameUpdate::Unchanged;
+        };
+        return update_editor_blame(
+            cache,
+            project,
+            path,
+            &doc.text,
+            doc.version,
+            line0,
+            true,
+            cfg,
+            zh,
+        );
     } else if !settled {
         // 没有 Blame 时本次移动不能拉取数据，避免对大文件反复跨宿主读取全文。
         let Some(entry) = cache.get_cached_entry(path) else {
@@ -1027,7 +1043,9 @@ fn fetch_line_blame_quiet(
     path: &str,
     line0: u32,
 ) -> Option<BlameLine> {
-    cache.get_or_fetch_line(project, path, line0).ok().flatten()
+    // 调用处已核对当前文档版本，不重复跨宿主读取全文。
+    cache.ensure_file_cached(project, path).ok()?;
+    cache.get_cached_line(path, line0).cloned()
 }
 
 /// 从本次调用的文本编辑器获取路径和 0-based 行号；没有编辑器时返回 `None`。
@@ -1069,7 +1087,7 @@ pub fn show_blame_details(
         return Ok(());
     };
 
-    let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
+    let Some(blame) = cache.line_for_command(ctx, &project, &path, line0)? else {
         host::notify(
             NotificationLevel::Info,
             "OiGitToolBox",
@@ -1168,7 +1186,7 @@ pub fn copy_line_commit_hash(cache: &mut BlameCache, ctx: &Invocation, zh: bool)
         );
         return Ok(());
     };
-    let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
+    let Some(blame) = cache.line_for_command(ctx, &project, &path, line0)? else {
         host::notify(
             NotificationLevel::Info,
             "OiGitToolBox",
@@ -1230,7 +1248,7 @@ pub fn open_current_line_commit_in_remote(
         );
         return Ok(());
     };
-    let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
+    let Some(blame) = cache.line_for_command(ctx, &project, &path, line0)? else {
         host::notify(
             NotificationLevel::Info,
             "OiGitToolBox",
@@ -1296,7 +1314,7 @@ pub fn show_commit_diff_command(
         );
         return Ok(());
     };
-    let Some(blame) = cache.get_or_fetch_line(&project, &path, line0)? else {
+    let Some(blame) = cache.line_for_command(ctx, &project, &path, line0)? else {
         host::notify(
             NotificationLevel::Info,
             "OiGitToolBox",

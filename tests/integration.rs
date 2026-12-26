@@ -1154,6 +1154,67 @@ fn hidden_caret_keeps_status_without_preloading_hover() {
     assert!(caret_hover(&host, 1, 3).contains("After showing [#52]"));
 }
 
+/// 验证未保存修改既不沿用旧状态栏，也不会在停稳事件到达前把旧提交号复制出去。
+#[test]
+fn edited_line_never_copies_previous_hash_in_any_mode() {
+    for mode in ["current-line", "all-lines", "commit-blocks"] {
+        for settled_first in [true, false] {
+            let host = MockHost::install().with_capabilities(&[
+                "project.read",
+                "editor.read",
+                "vcs.read",
+                "events",
+                "storage",
+                "clipboard",
+            ]);
+            host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+            set_caret_history(&host, "Before editing");
+            host.open_editor(CARET_PATH, "rust", "one\n二🚀\nthree", &[(2, 5, 2, 5)]);
+            let mut plugin = OiGitToolBox::default();
+            plugin
+                .activate(&host.context("suncall.oi.gittoolbox"))
+                .unwrap();
+            let ctx = host.invocation();
+            plugin
+                .run_command("set-inline-blame-mode", &ctx, Some(mode))
+                .unwrap();
+            plugin
+                .run_command("copy-line-commit-hash", &ctx, None)
+                .unwrap();
+            assert_eq!(host.clipboard().as_deref(), Some("bbbbbbbb1234"));
+            host.set_clipboard(None, None);
+            host.type_in_editor("!");
+            host.set_vcs_reads(
+                vec![],
+                CARET_PATH,
+                vec![BlameLine {
+                    line: 2,
+                    commit: "000000000000".into(),
+                    author: "You".into(),
+                    date: 0,
+                    summary: String::new(),
+                }],
+                None,
+            );
+            if settled_first {
+                plugin.handle_events(&[caret_event(2, true)], &ctx);
+            }
+            plugin
+                .run_command("copy-line-commit-hash", &ctx, None)
+                .unwrap();
+            assert!(
+                host.clipboard().is_none(),
+                "{mode}, settled={settled_first}"
+            );
+            plugin.handle_events(&[caret_event(2, true)], &ctx);
+            assert!(!host.status_menu(STATUS_BAR_BLAME_ID).iter().any(|entry| matches!(
+                entry, StatusMenuEntry::Action { command, .. } if command == "copy-line-commit-hash"
+            )));
+            assert!(caret_hover(&host, 2, 6).contains("Not Committed Yet"));
+        }
+    }
+}
+
 #[test]
 fn hidden_caret_tracks_edits_before_inline_is_restored() {
     let (host, mut plugin) = open_caret_fixture();
