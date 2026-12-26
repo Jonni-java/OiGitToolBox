@@ -211,7 +211,8 @@ command = "toggle-inline-blame"
 
 [[contributes.keymaps]]
 command = "show-blame-details"
-key = "Shift+Alt+B"
+# OiCamelCase 用 B 反向转换。保留旧键别名会让两个插件的注册顺序决定谁能响应。
+key = "Shift+Alt+Q"
 
 [[contributes.keymaps]]
 command = "recent-branches"
