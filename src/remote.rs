@@ -30,7 +30,7 @@ pub fn detect_platform(host_name: &str, custom: &[CustomHostingMapping]) -> Opti
 
 /// 识别托管平台，并返回浏览器可访问的网页域名。
 ///
-/// GitID 等多账号工具会把 remote 写成 `git@gitid-github-3ae4be6b:owner/repo.git` 这类
+/// GitID 等多账号工具会把 remote 写成 `git@gitid-github-1111aaaa:owner/repo.git` 这类
 /// `~/.ssh/config` Host 别名：别名不含 `.`，浏览器无法访问，必须映射回平台官方域名，
 /// 否则「在远程仓库打开」会因识别失败而没有任何效果。
 pub fn resolve_hosting(
@@ -916,11 +916,11 @@ mod tests {
             "https://git.internal.corp/team/sub/app/-/commit/abcdef1"
         );
 
-        let gitee = parse_remote_url("https://gitee.com/jonniyang/oi-gittoolbox.git", &custom).unwrap();
+        let gitee = parse_remote_url("https://gitee.com/demogroup/oi-gittoolbox.git", &custom).unwrap();
         assert_eq!(gitee.platform, HostingPlatform::Gitee);
         assert_eq!(
             gitee.file_url("main", "plugin.toml", Some((5, 5))),
-            "https://gitee.com/jonniyang/oi-gittoolbox/blob/main/plugin.toml#L5"
+            "https://gitee.com/demogroup/oi-gittoolbox/blob/main/plugin.toml#L5"
         );
 
         let bb = parse_remote_url("git@bitbucket.org:acme/repo.git", &custom).unwrap();
@@ -944,22 +944,22 @@ mod tests {
 
     #[test]
     fn resolves_gitid_ssh_aliases_and_gitcode_to_public_hosts() {
-        let gh = parse_remote_url("git@gitid-github-3ae4be6b:Jonni-java/OiGitToolBox.git", &[]).unwrap();
+        let gh = parse_remote_url("git@gitid-github-1111aaaa:Demo-Group/OiGitToolBox.git", &[]).unwrap();
         assert_eq!(gh.platform, HostingPlatform::GitHub);
-        assert_eq!(gh.base_web_url, "https://github.com/Jonni-java/OiGitToolBox");
+        assert_eq!(gh.base_web_url, "https://github.com/Demo-Group/OiGitToolBox");
 
-        let gitee = parse_remote_url("git@gitid-gitee-f9cb949a:jonniyang/OiGitToolBox.git", &[]).unwrap();
-        assert_eq!(gitee.base_web_url, "https://gitee.com/jonniyang/OiGitToolBox");
+        let gitee = parse_remote_url("git@gitid-gitee-2222bbbb:demogroup/OiGitToolBox.git", &[]).unwrap();
+        assert_eq!(gitee.base_web_url, "https://gitee.com/demogroup/OiGitToolBox");
 
-        let gc = parse_remote_url("git@gitid-gitcode-ed11dcd1:J_onni/OiGitToolBox.git", &[]).unwrap();
+        let gc = parse_remote_url("git@gitid-gitcode-3333cccc:D_team/OiGitToolBox.git", &[]).unwrap();
         assert_eq!(gc.platform, HostingPlatform::GitCode);
         assert_eq!(
             gc.file_url("main", "src/lib.rs", Some((16, 16))),
-            "https://gitcode.com/J_onni/OiGitToolBox/blob/main/src/lib.rs#L16"
+            "https://gitcode.com/D_team/OiGitToolBox/blob/main/src/lib.rs#L16"
         );
-        assert_eq!(gc.issue_url_template().unwrap(), "https://gitcode.com/J_onni/OiGitToolBox/issues/$1");
+        assert_eq!(gc.issue_url_template().unwrap(), "https://gitcode.com/D_team/OiGitToolBox/issues/$1");
 
-        let direct = parse_remote_url("https://gitcode.com/J_onni/OiGitToolBox.git", &[]).unwrap();
+        let direct = parse_remote_url("https://gitcode.com/D_team/OiGitToolBox.git", &[]).unwrap();
         assert_eq!(direct.platform, HostingPlatform::GitCode);
 
         // 无关别名与未知域名仍然不识别
@@ -970,12 +970,12 @@ mod tests {
     #[test]
     fn deduplicates_remotes_pointing_to_same_web_url_with_origin_first() {
         let raw = vec![
-            ("GitCode".into(), "git@gitid-gitcode-ed11dcd1:J_onni/SunCall.git".into()),
-            ("GitHub".into(), "git@gitid-github-3ae4be6b:Jonni-java/SunCall.git".into()),
-            ("Gitee".into(), "git@gitid-gitee-f9cb949a:jonniyang/SunCall.git".into()),
-            ("gitcode".into(), "git@gitid-gitcode-ed11dcd1:J_onni/SunCall.git".into()),
-            ("gitea".into(), "git@gitid-gitee-f9cb949a:jonniyang/SunCall.git".into()),
-            ("origin".into(), "git@gitid-gitee-f9cb949a:jonniyang/SunCall.git".into()),
+            ("GitCode".into(), "git@gitid-gitcode-3333cccc:D_team/SunCall.git".into()),
+            ("GitHub".into(), "git@gitid-github-1111aaaa:Demo-Group/SunCall.git".into()),
+            ("Gitee".into(), "git@gitid-gitee-2222bbbb:demogroup/SunCall.git".into()),
+            ("gitcode".into(), "git@gitid-gitcode-3333cccc:D_team/SunCall.git".into()),
+            ("gitea".into(), "git@gitid-gitee-2222bbbb:demogroup/SunCall.git".into()),
+            ("origin".into(), "git@gitid-gitee-2222bbbb:demogroup/SunCall.git".into()),
         ];
         let deduped = resolve_all_remotes(&raw, &[]);
         assert_eq!(deduped.len(), 3);

@@ -1705,15 +1705,15 @@ fn resolves_gitid_aliases_gitcode_and_auto_issue_links_in_hover() {
     ]);
     host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
     host.set_vcs_remotes(&[
-        ("GitHub", "git@gitid-github-3ae4be6b:Jonni-java/OiGitToolBox.git"),
-        ("GitCode", "git@gitid-gitcode-ed11dcd1:J_onni/OiGitToolBox.git"),
+        ("GitHub", "git@gitid-github-1111aaaa:Demo-Group/OiGitToolBox.git"),
+        ("GitCode", "git@gitid-gitcode-3333cccc:D_team/OiGitToolBox.git"),
     ]);
     host.set_vcs_reads(
         vec![CommitInfo {
             id: "abcd12345678".into(),
             short_id: "abcd123".into(),
-            author: "Jonni".into(),
-            author_email: "jonni@suncall.net".into(),
+            author: "Alice".into(),
+            author_email: "alice@example.com".into(),
             date: 1_700_000_000,
             subject: "fix: resolve lock #128".into(),
             body: "See #42 for background".into(),
@@ -1723,7 +1723,7 @@ fn resolves_gitid_aliases_gitcode_and_auto_issue_links_in_hover() {
         vec![BlameLine {
             line: 0,
             commit: "abcd12345678".into(),
-            author: "Jonni".into(),
+            author: "Alice".into(),
             date: 1_700_000_000,
             summary: "fix: resolve lock #128".into(),
         }],
@@ -1744,9 +1744,9 @@ fn resolves_gitid_aliases_gitcode_and_auto_issue_links_in_hover() {
 
     let decos = &host.styled_decorations()[&(INLINE_BLAME_SET_ID.into(), "/project/src/pay.rs".into())];
     let md = decos[0].markdown_hover.as_deref().unwrap();
-    assert!(md.contains("https://github.com/Jonni-java/OiGitToolBox/commit/abcd12345678"));
-    assert!(md.contains("[#128](https://github.com/Jonni-java/OiGitToolBox/issues/128)"));
-    assert!(md.contains("[#42](https://github.com/Jonni-java/OiGitToolBox/issues/42)"));
+    assert!(md.contains("https://github.com/Demo-Group/OiGitToolBox/commit/abcd12345678"));
+    assert!(md.contains("[#128](https://github.com/Demo-Group/OiGitToolBox/issues/128)"));
+    assert!(md.contains("[#42](https://github.com/Demo-Group/OiGitToolBox/issues/42)"));
 }
 
 #[test]
@@ -1839,16 +1839,16 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
         upstream: None,
         ahead: 0,
         remotes: vec![
-            ("GitHub".into(), "git@gitid-github-3ae4be6b:Jonni-java/OiGitToolBox.git".into()),
-            ("Gitee".into(), "git@gitid-gitee-f9cb949a:jonniyang/OiGitToolBox.git".into()),
+            ("GitHub".into(), "git@gitid-github-1111aaaa:Demo-Group/OiGitToolBox.git".into()),
+            ("Gitee".into(), "git@gitid-gitee-2222bbbb:demogroup/OiGitToolBox.git".into()),
         ],
     }]);
     host.set_vcs_reads(
         vec![CommitInfo {
             id: "f3c397b8aabb".into(),
             short_id: "f3c397b".into(),
-            author: "jonniyang".into(),
-            author_email: "jonni@suncall.net".into(),
+            author: "demo-dev".into(),
+            author_email: "demo-dev@example.com".into(),
             date: 1_700_000_000,
             subject: "feat: remote preview #128".into(),
             body: "Preview body".into(),
@@ -1858,7 +1858,7 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
         vec![BlameLine {
             line: 1,
             commit: "f3c397b8aabb".into(),
-            author: "jonniyang".into(),
+            author: "demo-dev".into(),
             date: 1_700_000_000,
             summary: "feat: remote preview #128".into(),
         }],
@@ -1867,11 +1867,11 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
     host.open_editor("/project/src/app.rs", "rust", "line1\nlet target = true;\nline3\n", &[(1, 0, 1, 0)]);
 
     host.on_fetch(|req| {
-        if req.url.contains("api.github.com/repos/Jonni-java/OiGitToolBox/issues/128") {
+        if req.url.contains("api.github.com/repos/Demo-Group/OiGitToolBox/issues/128") {
             Ok(HttpResponse {
                 status: 200,
                 headers: vec![],
-                body: br#"{"title":"Support in-IDE preview dialog","state":"open","body":"Detail","html_url":"https://github.com/Jonni-java/OiGitToolBox/issues/128","user":{"login":"jonniyang"},"labels":[{"name":"enhancement"}]}"#.to_vec(),
+                body: br#"{"title":"Support in-IDE preview dialog","state":"open","body":"Detail","html_url":"https://github.com/Demo-Group/OiGitToolBox/issues/128","user":{"login":"demo-dev"},"labels":[{"name":"enhancement"}]}"#.to_vec(),
             })
         } else {
             Err(Error::Denied("net:ask denied".into()))
@@ -1892,7 +1892,7 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
     let preview_id = preview["previewId"].as_u64().unwrap();
     assert_eq!(
         preview["remotes"][1]["issueUrlTemplate"],
-        "https://gitee.com/jonniyang/OiGitToolBox/issues/$1"
+        "https://gitee.com/demogroup/OiGitToolBox/issues/$1"
     );
     let msgs = host.view_messages();
     assert!(msgs.iter().any(|(v, m)| v == "remote-preview"
@@ -1904,7 +1904,7 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
         .handle(
             "remote-preview",
             ViewEvent::Message(
-                r#"{"type":"fetch-issue","number":128,"remote_index":0,"fallback_url":"https://github.com/Jonni-java/OiGitToolBox/issues/128"}"#.into(),
+                r#"{"type":"fetch-issue","number":128,"remote_index":0,"fallback_url":"https://github.com/Demo-Group/OiGitToolBox/issues/128"}"#.into(),
             ),
             &host.invocation(),
         )
@@ -1918,7 +1918,7 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
     let mut second = serde_json::json!({
         "type": "fetch-issue", "number": 128, "remote_index": 1,
         "preview_id": preview_id, "request_id": 37,
-        "fallback_url": "https://github.com/Jonni-java/OiGitToolBox/issues/128"
+        "fallback_url": "https://github.com/Demo-Group/OiGitToolBox/issues/128"
     });
     plugin
         .handle(
@@ -1934,7 +1934,7 @@ fn opens_remote_preview_dialog_and_fetches_inline_issue_with_fallback() {
     assert_eq!(reply["type"], "issue-error");
     assert_eq!(
         reply["fallbackUrl"],
-        "https://gitee.com/jonniyang/OiGitToolBox/issues/128"
+        "https://gitee.com/demogroup/OiGitToolBox/issues/128"
     );
     assert_eq!(reply["previewId"], preview_id);
     assert_eq!(reply["requestId"], 37);

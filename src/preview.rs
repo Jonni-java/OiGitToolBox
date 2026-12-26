@@ -649,14 +649,14 @@ mod tests {
               "state": "open",
               "body": "Ensure idempotency on callback",
               "html_url": "https://github.com/suncall/app/issues/128",
-              "user": { "login": "jonni" },
+              "user": { "login": "demo-dev" },
               "labels": [{ "name": "bug" }, { "name": "P0" }]
             }"#,
         )
         .unwrap();
         let parsed = parse_issue_json(&gh, 128, "https://fallback");
         assert_eq!(parsed["title"], "Fix concurrent pay lock");
-        assert_eq!(parsed["author"], "jonni");
+        assert_eq!(parsed["author"], "demo-dev");
         assert_eq!(parsed["labels"][1], "P0");
 
         let gl: Value = serde_json::from_str(
