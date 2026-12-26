@@ -1054,6 +1054,43 @@ fn caret_hover(host: &MockHost, line: u32, column: u32) -> String {
 }
 
 #[test]
+fn current_line_distinguishes_same_commit_rows_without_changing_label_or_card() {
+    let (host, mut plugin) = open_caret_fixture();
+    let ctx = host.invocation();
+    let key = (INLINE_BLAME_SET_ID.into(), CARET_PATH.into());
+    let cases = [("en", "Line 2", "Line 3"), ("zh-CN", "第 2 行", "第 3 行")];
+    for (locale, second, third) in cases {
+        host.set_locale(locale);
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "settings-changed".into(),
+                data: "[]".into(),
+            }],
+            &ctx,
+        );
+        // 预热同一提交的详情，确保切行时不靠异步补齐的 Markdown 区分行尾组件。
+        plugin.handle_events(&[caret_event(1, true)], &ctx);
+        let card = caret_hover(&host, 1, 3);
+        assert!(card.contains("Details [#91]"));
+        let decorations = host.styled_decorations();
+        let label = decorations[&key][0].after.as_deref().unwrap();
+        assert!(label.starts_with("  Bob, ") && label.ends_with(" · fix: #42"));
+        assert_eq!(label.matches('·').count(), 1);
+
+        for (line, column, suffix) in [(1, 3, second), (2, 5, third), (1, 3, second)] {
+            plugin.handle_events(&[caret_event(line, false)], &ctx);
+            assert_eq!(caret_hover(&host, line, column), card);
+            let current = &host.styled_decorations()[&key][0];
+            assert_eq!(current.after.as_deref(), Some(label));
+            assert_eq!(
+                current.hover.as_ref().unwrap(),
+                &format!("{} · {suffix}", label.trim())
+            );
+        }
+    }
+}
+
+#[test]
 fn caret_batch_uses_only_the_latest_settle_state() {
     let (host, mut plugin) = open_caret_fixture();
     let ctx = host.invocation();
@@ -1361,6 +1398,9 @@ fn supports_zero_latency_prepopulated_modes_and_lazy_hover_details() {
     assert_eq!(block_decos.len(), 2);
     assert_eq!(block_decos[0].range.start.line, 0);
     assert_eq!(block_decos[1].range.start.line, 3);
+    for item in block_decos {
+        assert_eq!(item.hover.as_deref(), item.after.as_deref().map(str::trim));
+    }
 
     // 预铺模式下 CaretMoved(settled=true) 只更新状态栏，不破坏编辑器全量装饰
     plugin.handle_events(
@@ -1383,6 +1423,9 @@ fn supports_zero_latency_prepopulated_modes_and_lazy_hover_details() {
         all_decos.iter().map(|d| d.range.start.line).collect::<Vec<_>>(),
         vec![0, 1, 3, 4]
     );
+    for item in all_decos {
+        assert_eq!(item.hover.as_deref(), item.after.as_deref().map(str::trim));
+    }
 
     // 4. 再切换回 CurrentLine 模式：恢复单行装饰
     plugin.run_command("cycle-inline-blame-mode", &host.invocation(), None).unwrap();

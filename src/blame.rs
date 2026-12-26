@@ -595,16 +595,31 @@ fn format_markdown_hover(
     md
 }
 
+/// 按当前行 UTF-16 长度放置行尾文字。仅当前行模式需要区分跨行移动，预铺模式保持原提示。
 fn build_styled_decoration(
     utf16_len: u32,
     blame: &BlameLine,
     md_hover: String,
+    mode: InlineBlameDisplayMode,
     cfg: &Config,
     now: i64,
     zh: bool,
 ) -> StyledDecoration {
     let line0 = blame.line;
     let after_label = format_inline_label(blame, cfg, now, zh);
+    // OpenIDEA 的 AfterText.eq 比较提示内容却不比较行号，同提交切行可能沿用上一行的注释宽度。
+    // 只在纯文本备用提示中标出行号，让宿主重新测量。行尾文字和按提交缓存的 Markdown 不受影响。
+    let label = after_label.trim();
+    let plain_hover = if mode == InlineBlameDisplayMode::CurrentLine {
+        let number = u64::from(line0) + 1;
+        if zh {
+            format!("{label} · 第 {number} 行")
+        } else {
+            format!("{label} · Line {number}")
+        }
+    } else {
+        label.to_owned()
+    };
     let range = Range::new(
         Position::new(line0, utf16_len),
         Position::new(line0, utf16_len),
@@ -622,7 +637,7 @@ fn build_styled_decoration(
     StyledDecoration {
         range,
         style,
-        hover: Some(after_label.trim().to_string()),
+        hover: Some(plain_hover),
         after: Some(after_label),
         markdown_hover: Some(md_hover),
         colors,
@@ -864,6 +879,7 @@ fn render_single_line_from_cache(
             meta.utf16_len,
             line,
             hover.markdown(line, entry.commits.get(&line.commit), now, zh),
+            InlineBlameDisplayMode::CurrentLine,
             cfg,
             now,
             zh,
@@ -938,6 +954,7 @@ fn collect_prepopulated_decorations(
             meta.utf16_len,
             blame,
             hover.markdown(blame, entry.commits.get(&blame.commit), now, zh),
+            mode,
             cfg,
             now,
             zh,
