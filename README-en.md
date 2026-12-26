@@ -34,7 +34,7 @@ Inspecting commit history and managing daily Git tasks often requires switching 
 ### 2.2 Project View & Dual Status Bar Widgets
 
 - **Project View annotations**: Displays `branch · ↑ahead ↓behind · N Δ / ∅ · 🏷 HEAD Tag` next to repository roots (`arrows`, `compact`, or `verbose` style).
-- **Bottom `line-blame` anchored popup menu**: Always displays the current line's blame summary together with the active mode badge (e.g. `👤 Jonni · 2d ago · Blocks 0ms`). Clicking opens a menu anchored above the bottom bar:
+- **Bottom `line-blame` anchored popup menu**: Always displays the current line's blame summary together with the active mode badge (e.g. `👤 Alice · 2d ago · Blocks 0ms`). Clicking opens a menu anchored above the bottom bar:
   - Top section: radio selection for `Commit Blocks (0ms)`, `All Lines (0ms)`, `Current Line`, or `Off (Hide Inline)`, persisted across IDE restarts.
   - Bottom section (when on a committed line): one-click **Copy Commit Hash**, **Show Commit Changes**, **Open Commit in Remote**, and **Open Current Line in Remote**.
 - **Bottom `git-status` menu**: Focused repository menu for Fetch Now, Pause/Resume Auto Fetch, Check Pending Changes, Switch Recent Branch, Cleanup Branches, Push Selected Tags, and Remote Repository Links.
