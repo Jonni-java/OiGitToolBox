@@ -518,6 +518,211 @@ fn handles_remote_links_clipboard_navigation_and_first_push_pr() {
         .any(|(_, n)| n.actions.iter().any(|a| a.command == "open-pr-url")));
 }
 
+/// 为项目树与编辑器冲突测试准备两个提交不同的文件，默认没有活跃编辑器。
+fn remote_menu_host() -> MockHost {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "clipboard",
+        "events",
+        "storage",
+    ]);
+    host.set_vcs_repositories(vec![RepositoryInfo {
+        root: "/project".into(),
+        relative_path: String::new(),
+        branch: Some("main".into()),
+        commit: None,
+        upstream: None,
+        ahead: 0,
+        remotes: vec![("origin".into(), "git@github.com:suncall/oi.git".into())],
+    }]);
+    for (path, text, line, hash) in [
+        ("/project/a.rs", "first\nsecond", 1, "aaaaaaaaaaaa"),
+        ("/project/b.rs", "selected", 0, "bbbbbbbbbbbb"),
+    ] {
+        host.add_file(path, text);
+        host.set_vcs_reads(
+            vec![],
+            path,
+            vec![BlameLine {
+                line,
+                commit: hash.into(),
+                author: "Example".into(),
+                date: 1_700_000_000,
+                summary: text.into(),
+            }],
+            None,
+        );
+    }
+    host
+}
+
+/// 在 a.rs 第二行触发真实的文件打开事件，让插件保留与项目树选择不同的位置。
+fn open_menu_editor(plugin: &mut OiGitToolBox, host: &MockHost) {
+    host.open_editor("/project/a.rs", "rust", "first\nsecond", &[(1, 0, 1, 0)]);
+    plugin.handle_events(
+        &[Event::FileOpened("/project/a.rs".into())],
+        &host.invocation(),
+    );
+}
+
+#[test]
+fn project_view_links_override_active_editor_and_cached_location() {
+    let mut plugin = OiGitToolBox::default();
+    // MockHost 没有关闭编辑器接口，重新安装宿主并沿用插件实例来保留光标缓存。
+    for editor_open in [true, false] {
+        let host = remote_menu_host();
+        if editor_open {
+            open_menu_editor(&mut plugin, &host);
+        }
+        host.select_paths(&["/project/b.rs"]);
+        host.set_setting("remotePreviewInIde", "false");
+        for command in ["copy-remote-link", "open-in-remote"] {
+            plugin
+                .run_command(command, &host.invocation(), Some("/project/b.rs"))
+                .unwrap();
+        }
+        let expected = "https://github.com/suncall/oi/blob/main/b.rs";
+        assert_eq!(host.clipboard().as_deref(), Some(expected));
+        assert_eq!(host.opened_urls(), vec![expected]);
+    }
+}
+
+#[test]
+fn project_view_ignores_selection_even_for_the_same_file() {
+    let host = remote_menu_host();
+    let mut plugin = OiGitToolBox::default();
+    host.open_editor("/project/a.rs", "rust", "first\nsecond", &[(0, 1, 1, 3)]);
+    host.select_paths(&["/project/a.rs", "/project/b.rs"]);
+    plugin
+        .run_command("copy-remote-link", &host.invocation(), Some("/project/a.rs"))
+        .unwrap();
+    assert_eq!(
+        host.clipboard().as_deref(),
+        Some("https://github.com/suncall/oi/blob/main/a.rs")
+    );
+
+    host.select_paths(&[]);
+    plugin
+        .run_command("copy-remote-link", &host.invocation(), None)
+        .unwrap();
+    assert_eq!(
+        host.clipboard().as_deref(),
+        Some("https://github.com/suncall/oi/blob/main/a.rs#L1-L2")
+    );
+}
+
+#[test]
+fn project_view_directory_uses_tree_url_without_editor_lines() {
+    let mut plugin = OiGitToolBox::default();
+    let host = remote_menu_host();
+    open_menu_editor(&mut plugin, &host);
+    host.add_dir("/project/src");
+    host.select_paths(&["/project/src"]);
+    plugin
+        .run_command("copy-remote-link", &host.invocation(), Some("/project/src"))
+        .unwrap();
+    assert_eq!(
+        host.clipboard().as_deref(),
+        Some("https://github.com/suncall/oi/tree/main/src")
+    );
+}
+
+/// 读取宿主收到的最后一条预览初始化消息，确认测试检查的是实际传给页面的数据。
+fn last_preview_payload(host: &MockHost) -> serde_json::Value {
+    let messages = host.view_messages();
+    let (view, raw) = messages.last().expect("未收到预览初始化消息");
+    assert_eq!(view, "remote-preview");
+    let mut message: serde_json::Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(message["type"], "init");
+    message["payload"].take()
+}
+
+#[test]
+fn project_view_directory_preview_has_no_line_or_commit() {
+    let host = remote_menu_host();
+    let mut plugin = OiGitToolBox::default();
+    open_menu_editor(&mut plugin, &host);
+    host.add_dir("/project/src");
+    for (path, name, url) in [
+        (
+            "/project/src",
+            "src",
+            "https://github.com/suncall/oi/tree/main/src",
+        ),
+        ("/project", "project", "https://github.com/suncall/oi"),
+    ] {
+        host.select_paths(&[path]);
+        plugin
+            .run_command("open-in-remote", &host.invocation(), Some(path))
+            .unwrap();
+        let payload = last_preview_payload(&host);
+        assert_eq!(payload["isDirectory"], true);
+        assert_eq!(payload["filePath"], name);
+        assert_eq!(payload["branch"], "main");
+        assert_eq!(payload["remotes"][0]["lineUrl"], url);
+        assert!(payload["line1Based"].is_null());
+        assert_eq!(payload["codeLines"], serde_json::json!([]));
+        assert!(payload["commit"].is_null());
+
+        // 弹框加载完成会请求重发数据，目录标记不能在第二次渲染时丢失。
+        let count = host.view_messages().len();
+        plugin
+            .handle(
+                "remote-preview",
+                ViewEvent::Message(r#"{"type":"ready"}"#.into()),
+                &host.invocation(),
+            )
+            .unwrap();
+        assert_eq!(host.view_messages().len(), count + 1);
+        assert_eq!(last_preview_payload(&host), payload);
+    }
+}
+
+#[test]
+fn project_view_empty_file_still_uses_line_preview() {
+    let host = remote_menu_host();
+    let mut plugin = OiGitToolBox::default();
+    let path = "/project/empty.rs";
+    host.add_file(path, "");
+    host.select_paths(&[path]);
+    plugin
+        .run_command("open-in-remote", &host.invocation(), Some(path))
+        .unwrap();
+    let payload = last_preview_payload(&host);
+    assert_eq!(payload["isDirectory"], false);
+    assert_eq!(payload["line1Based"], 1);
+    assert_eq!(payload["codeLines"], serde_json::json!([]));
+    assert!(payload["commit"].is_null());
+}
+
+#[test]
+fn project_view_preview_uses_selected_file_for_code_and_commit() {
+    let mut plugin = OiGitToolBox::default();
+    let host = remote_menu_host();
+    open_menu_editor(&mut plugin, &host);
+    host.select_paths(&["/project/b.rs"]);
+    plugin
+        .run_command("open-in-remote", &host.invocation(), Some("/project/b.rs"))
+        .unwrap();
+    let payload = last_preview_payload(&host);
+    assert_eq!(payload["isDirectory"], false);
+    assert_eq!(payload["filePath"], "b.rs");
+    assert_eq!(payload["line1Based"], 1);
+    assert_eq!(payload["codeLines"][0]["text"], "selected");
+    assert_eq!(payload["codeLines"][0]["active"], true);
+    assert_eq!(payload["commit"]["hash"], "bbbbbbbbbbbb");
+    assert_eq!(
+        payload["remotes"][0]["lineUrl"],
+        "https://github.com/suncall/oi/blob/main/b.rs"
+    );
+    assert_eq!(
+        payload["remotes"][0]["commitUrl"],
+        "https://github.com/suncall/oi/commit/bbbbbbbbbbbb"
+    );
+}
+
 #[test]
 fn handles_optional_process_git_graceful_degradation_and_execution() {
     // 1. 未授予 process:git 时不崩溃，弹出授权引导

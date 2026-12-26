@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use openidea_plugin::{
-    host, Error, Invocation, NotificationAction, NotificationLevel, PickItem, Position, Project,
+    host, Error, FileKind, Invocation, NotificationAction, NotificationLevel, PickItem, Position, Project,
     Range, RepositoryInfo,
 };
 
@@ -501,8 +501,10 @@ fn extract_line_number(fragment: Option<&str>, query: Option<&str>) -> Option<u3
     None
 }
 
-/// 「在远程仓库打开 / 复制链接」所需的文件上下文与全部可用远端。
+/// 一次命令只解析一次目标，远程链接和本地预览必须指向同一文件或目录。
 pub struct FileRemoteTarget {
+    pub absolute_path: String,
+    pub is_directory: bool,
     pub repo_root: String,
     pub relative_path: String,
     pub git_ref: String,
@@ -511,13 +513,27 @@ pub struct FileRemoteTarget {
 }
 
 impl FileRemoteTarget {
+    /// 为指定远端生成目标链接，目录使用平台的目录路由且不携带行号。
     pub fn file_url(&self, repo: &RemoteRepo) -> String {
+        if self.is_directory && !self.relative_path.is_empty() {
+            let tree = match repo.platform {
+                HostingPlatform::GitHub | HostingPlatform::Gitee | HostingPlatform::GitCode => {
+                    "tree"
+                }
+                HostingPlatform::GitLab => "-/tree",
+                _ => return repo.file_url(&self.git_ref, &self.relative_path, None),
+            };
+            return format!(
+                "{}/{tree}/{}/{}",
+                repo.base_web_url, self.git_ref, self.relative_path
+            );
+        }
         repo.file_url(&self.git_ref, &self.relative_path, self.line_range)
     }
 }
 
-/// 解析当前文件（或状态栏点击时的最近编辑位置 `fallback`）对应的远程上下文；
-/// 失败时弹出明确通知并返回 `None`，避免用户点击后“没有效果”。
+/// 优先解析项目树选择，其次使用编辑器或状态栏的最近位置 `fallback`。
+/// 无可用仓库时通知用户并返回 `None`，宿主查询失败时返回原始错误。
 pub fn resolve_file_remote_target(
     ctx: &Invocation,
     cfg: &Config,
@@ -566,12 +582,17 @@ pub fn resolve_file_remote_target(
         return Ok(None);
     }
 
+    // 编辑器和状态栏已有行号，不必再查询文件元数据。
+    let is_directory = repo_info.relative_path.is_empty()
+        || (line_range.is_none() && project.stat(&path)?.kind == FileKind::Directory);
     let git_ref = repo_info
         .branch
         .clone()
         .or_else(|| repo_info.commit.clone())
         .unwrap_or_else(|| "HEAD".into());
     Ok(Some(FileRemoteTarget {
+        absolute_path: path,
+        is_directory,
         repo_root: repo_info.root,
         relative_path: repo_info.relative_path,
         git_ref,
@@ -753,10 +774,14 @@ pub fn collect_project_repositories(project: &Project) -> Vec<RepositoryInfo> {
     repos
 }
 
+/// 返回目标绝对路径与可选的 1-based 行范围。项目树对文件本身操作，不继承编辑器选区。
 fn resolve_target_path_and_lines(
     ctx: &Invocation,
     fallback: Option<(String, u32)>,
 ) -> (Option<String>, Option<(u32, u32)>) {
+    if let Some(selected) = ctx.selected_paths().into_iter().next() {
+        return (Some(selected), None);
+    }
     if let Some(editor) = ctx.editor() {
         let path = editor.path();
         let lines = editor.selections().ok().and_then(|sels| {
@@ -774,9 +799,6 @@ fn resolve_target_path_and_lines(
     // 状态栏菜单点击时编辑器可能已失去焦点，回退到最近一次的光标位置
     if let Some((path, line0)) = fallback {
         return (Some(path), Some((line0 + 1, line0 + 1)));
-    }
-    if let Some(first_selected) = ctx.selected_paths().into_iter().next() {
-        return (Some(first_selected), None);
     }
     if let Some(project) = ctx.project()
         && let Ok(root) = project.root()

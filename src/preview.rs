@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::blame::{
     effective_issue_rules, is_uncommitted, list_commit_changed_files,
-    resolve_active_line_location, show_commit_diff_for_file, BlameCache,
+    show_commit_diff_for_file, BlameCache,
 };
 use crate::config::{compile_issue_rules, extract_issues_compiled, tr, Config};
 use crate::git_cli::GitCliError;
@@ -34,14 +34,17 @@ pub struct PreviewState {
     zh: bool,
 }
 
+/// 预览页的初始化数据。空文件和目录都可能没有代码或提交，必须显式区分目标类型。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewPayload {
     pub mode: String,
     pub zh: bool,
     pub file_path: String,
+    pub is_directory: bool,
     pub branch: String,
-    pub line1_based: u32,
+    /// 文件使用从 1 开始的行号，目录没有行号。
+    pub line1_based: Option<u32>,
     pub code_lines: Vec<CodeLineItem>,
     pub remotes: Vec<RemoteOption>,
     pub commit: Option<CommitPreview>,
@@ -117,7 +120,7 @@ enum IncomingMessage {
     },
 }
 
-/// 在 IDE 内置弹框中预览当前代码行及其远程映射。
+/// 在 IDE 内置弹框中预览当前代码行或项目树选中的文件、目录及其远程链接。
 pub fn open_line_preview(
     state: &mut PreviewState,
     cache: &mut BlameCache,
@@ -139,6 +142,7 @@ pub fn open_commit_preview(
     build_and_reveal_preview(state, cache, ctx, cfg, zh, "commit", true)
 }
 
+/// 按同一远程目标组装预览。提交模式要求有效的行提交，宿主解析或展示失败时返回错误。
 fn build_and_reveal_preview(
     state: &mut PreviewState,
     cache: &mut BlameCache,
@@ -148,32 +152,27 @@ fn build_and_reveal_preview(
     mode: &str,
     require_committed: bool,
 ) -> Result<(), Error> {
-    let fallback = cache.last_active_location();
-    let Some(target) = resolve_file_remote_target(ctx, cfg, fallback.clone(), zh)? else {
+    let Some(target) = resolve_file_remote_target(ctx, cfg, cache.last_active_location(), zh)?
+    else {
         return Ok(());
     };
     let Some(project) = ctx.project() else {
         return Ok(());
     };
 
-    let (abs_path, line0) = resolve_active_line_location(cache, ctx).unwrap_or_else(|| {
-        let abs = if target.relative_path.is_empty() {
-            target.repo_root.clone()
-        } else {
-            format!(
-                "{}/{}",
-                target.repo_root.trim_end_matches('/'),
-                target.relative_path.trim_start_matches('/')
-            )
-        };
-        let l0 = target
-            .line_range
-            .map(|(s, _)| s.saturating_sub(1))
-            .unwrap_or(0);
-        (abs, l0)
-    });
-
-    let blame_opt = cache.get_or_fetch_line(&project, &abs_path, line0).ok().flatten();
+    // 项目树选中文件时从首行开始预览，链接本身仍指向整个文件。
+    let abs_path = &target.absolute_path;
+    let line0 = target
+        .line_range
+        .map_or(0, |(start, _)| start.saturating_sub(1));
+    let blame_opt = if target.is_directory {
+        None
+    } else {
+        cache
+            .get_or_fetch_line(&project, abs_path, line0)
+            .ok()
+            .flatten()
+    };
     if require_committed {
         match blame_opt.as_ref() {
             None => {
@@ -206,7 +205,7 @@ fn build_and_reveal_preview(
                 cache,
                 cfg,
                 &target.repo_root,
-                &abs_path,
+                abs_path,
                 blame,
                 primary_remote,
                 zh,
@@ -231,22 +230,23 @@ fn build_and_reveal_preview(
         .collect();
 
     let display_path = if target.relative_path.is_empty() {
-        abs_path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&abs_path)
-            .to_string()
+        abs_path.rsplit('/').next().unwrap_or(abs_path).to_string()
     } else {
         target.relative_path.clone()
     };
 
-    let code_lines = read_context_lines(ctx, &project, &abs_path, line0);
+    let code_lines = if target.is_directory {
+        Vec::new()
+    } else {
+        read_context_lines(ctx, &project, abs_path, line0)
+    };
     let payload = PreviewPayload {
         mode: mode.to_string(),
         zh,
         file_path: display_path,
+        is_directory: target.is_directory,
         branch: target.git_ref,
-        line1_based: line0 + 1,
+        line1_based: (!target.is_directory).then_some(line0 + 1),
         code_lines,
         remotes,
         commit: commit_preview,
@@ -254,7 +254,7 @@ fn build_and_reveal_preview(
 
     state.payload = Some(payload.clone());
     state.repo_root = target.repo_root;
-    state.file_path = abs_path;
+    state.file_path = target.absolute_path;
     state.line0 = line0;
     state.remotes = target.remotes;
     state.zh = zh;

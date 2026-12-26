@@ -135,6 +135,12 @@
     color: var(--muted);
     gap: 8px;
   }
+  .directory-head {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+    column-gap: 16px;
+  }
+  .directory-head > :first-child { margin-right: auto; }
   .code-wrap {
     background: var(--code-bg);
     font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
@@ -283,9 +289,12 @@
     if (!p) return;
 
     const zh = !!p.zh;
+    const isDirectory = p.isDirectory === true;
+    const hasCommit = !isDirectory && !!p.commit;
+    const showCommit = hasCommit && state.mode === 'commit';
     const remotes = p.remotes || [];
     const activeRemote = remotes[state.remoteIdx] || remotes[0] || {};
-    const activeUrl = (state.mode === 'commit' && p.commit) ? (activeRemote.commitUrl || '') : (activeRemote.lineUrl || '');
+    const activeUrl = showCommit ? (activeRemote.commitUrl || '') : (activeRemote.lineUrl || '');
 
     const remotePills = remotes.map((r, idx) => {
       const sameName = String(r.name || '').toLowerCase() === String(r.platform || '').toLowerCase();
@@ -293,11 +302,13 @@
       return `<button class="pill ${idx === state.remoteIdx ? 'active' : ''}" data-remote="${idx}">${escapeHtml(label)}</button>`;
     }).join('');
 
-    const hasCommit = !!p.commit;
+    const previewLabel = isDirectory
+      ? (zh ? '目录预览' : 'Directory Preview')
+      : (zh ? '代码行预览' : 'Code Line');
     const modeTabs = `
       <div class="tabs">
-        <button class="tab ${state.mode === 'line' ? 'active' : ''}" data-mode="line">${zh ? '代码行预览' : 'Code Line'}</button>
-        <button class="tab ${state.mode === 'commit' ? 'active' : ''}" data-mode="commit" ${hasCommit ? '' : 'disabled'}>${zh ? 'Commit 详情' : 'Commit Details'}</button>
+        <button class="tab ${showCommit ? '' : 'active'}" data-mode="line">${previewLabel}</button>
+        <button class="tab ${showCommit ? 'active' : ''}" data-mode="commit" ${hasCommit ? '' : 'disabled'}>${zh ? 'Commit 详情' : 'Commit Details'}</button>
       </div>`;
 
     const urlBar = `
@@ -310,7 +321,19 @@
       </div>`;
 
     let mainHtml = '';
-    if (state.mode === 'line' || !p.commit) {
+    if (isDirectory) {
+      mainHtml = `
+        <div class="card">
+          <div class="card-head directory-head">
+            <span>📁 <strong>${escapeHtml(p.filePath)}</strong></span>
+            <span>⎇ ${escapeHtml(p.branch)}</span>
+            <span>${escapeHtml(activeRemote.platform)}</span>
+          </div>
+          <div class="empty">${zh
+            ? '目录没有代码行，可复制链接或在浏览器打开。'
+            : 'Directories have no lines of code. Copy the link or open it in your browser.'}</div>
+        </div>`;
+    } else if (!showCommit) {
       const linesHtml = (p.codeLines || []).map((cl) =>
         `<div class="code-line ${cl.active ? 'active' : ''}"><span class="ln">${cl.line}</span><span>${escapeHtml(cl.text)}</span></div>`
       ).join('') || `<div class="empty">${zh ? '暂无代码行内容预览' : 'No source preview'}</div>`;
