@@ -274,8 +274,8 @@ impl OiGitToolBox {
 }
 
 impl Plugin for OiGitToolBox {
-    fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
-        self.autofetch.mark_activated();
+    fn activate(&mut self, ctx: &Context) -> Result<(), Error> {
+        self.autofetch.mark_activated(ctx);
         for kind in [
             EventKind::VcsChanged,
             EventKind::CaretMoved,

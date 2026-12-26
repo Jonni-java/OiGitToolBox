@@ -44,6 +44,7 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 ### 2.3 后台定时 Auto Fetch 与 Behind 提醒
 
 - 按 1~480 分钟周期在后台静默执行 Fetch，支持 **启动宽限期**（默认 30 秒）、**排除指定仓库根目录**、**排除指定 Remote 名称**。
+- 手动和自动 Fetch 均需 `vcs.write`。设置了远端排除项时还需 `process:git` 才能逐个拉取允许的远端。缺少权限或全部远端被排除时会跳过，不记录成功时间。
 - 持续追踪当前分支落后远端提交数，当 `behind` 增长时自动弹出通知，并附带一键刷新按钮。
 
 ### 2.4 Commit 规范校验、Gitmoji 与分支/Issue 引用插入
@@ -121,7 +122,7 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 | `project.read` / `editor.read` / `vcs.read` / `events` / `storage` | 必需 | Low | 读取项目/编辑器位置、VCS 状态与 Blame 信息、响应事件及持久化偏好 |
 | `vcs.write` | 可选 | Medium | 后台定时 Fetch 与手动立即 Fetch；未授权时自动跳过并给出引导提示 |
 | `clipboard` / `clipboard.read` | 可选 | Medium | 复制/读取远程链接与 Hash；未授权时弹窗展示可手动复制的文本 |
-| `process:git` | 可选 | High | 仅在分支切换、分支清理、Tag 推送、HEAD Tag 展示、部分远程/提交文件 Diff 时调用本机 `git`；未授权时不崩溃、按需优雅降级并引导授权 |
+| `process:git` | 可选 | High | 按远端过滤 Fetch、分支切换与清理、Tag 推送、HEAD Tag 展示及提交文件 Diff 使用本机 Git |
 
 ## 六、已知限制
 

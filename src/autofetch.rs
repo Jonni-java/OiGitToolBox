@@ -7,7 +7,7 @@ use openidea_plugin::{
 };
 
 use crate::config::{tr, Config};
-use crate::git_cli::{notify_git_cli_error, run_git_in_repo};
+use crate::git_cli::{GitCliError, run_git_in_repo};
 use crate::time_fmt::now_unix_secs;
 
 const STORAGE_LAST_FETCH_PREFIX: &str = "autofetch.last.";
@@ -17,13 +17,19 @@ pub struct AutoFetchState {
     pub activated_at_secs: i64,
     pub runtime_paused: bool,
     pub warned_vcs_write_denied: bool,
+    warned_git_denied: bool,
+    vcs_write_granted: bool,
     /// repo_root -> (branch_name, last_behind)
     last_behind: HashMap<String, (Option<String>, u32)>,
 }
 
 impl AutoFetchState {
-    pub fn mark_activated(&mut self) {
+    /// 保存本次激活的授权快照。按远端执行 Git 时，宿主只检查进程权限，需另行核对写权限。
+    pub fn mark_activated(&mut self, ctx: &openidea_plugin::Context) {
         self.activated_at_secs = now_unix_secs();
+        self.vcs_write_granted = ctx.has("vcs.write");
+        self.warned_vcs_write_denied = false;
+        self.warned_git_denied = false;
     }
 
     /// 监测当前分支 `behind` 数是否相比上次严格增大，若是则发出落后通知。
@@ -123,9 +129,11 @@ impl AutoFetchState {
         task.report(0, None, Some(repo_root));
 
         let result = if cfg.auto_fetch_exclude_remotes.is_empty() {
-            project.vcs_fetch()
+            project.vcs_fetch().map(|()| true)
+        } else if !self.vcs_write_granted {
+            Err(Error::Denied("vcs.write".into()))
         } else {
-            fetch_excluding_remotes(project, repo_root, &cfg.auto_fetch_exclude_remotes, &task, zh)
+            fetch_excluding_remotes(project, repo_root, &cfg.auto_fetch_exclude_remotes, &task)
         };
 
         if task.is_cancelled() {
@@ -133,7 +141,20 @@ impl AutoFetchState {
         }
 
         match result {
-            Ok(()) => {
+            Ok(false) => {
+                if !silent {
+                    host::notify(
+                        NotificationLevel::Info,
+                        "OiGitToolBox",
+                        tr(
+                            zh,
+                            "没有可拉取的远端，已跳过 Fetch",
+                            "No eligible remotes. Skipped Fetch.",
+                        ),
+                    );
+                }
+            }
+            Ok(true) => {
                 let now = now_unix_secs();
                 let key = format!("{STORAGE_LAST_FETCH_PREFIX}{repo_root}");
                 let _ = host::storage::set(&key, &now.to_string());
@@ -148,6 +169,20 @@ impl AutoFetchState {
                     );
                 }
             }
+            Err(Error::Denied(cap)) if cap == "process:git" => {
+                if !silent || !self.warned_git_denied {
+                    self.warned_git_denied = true;
+                    host::notify(
+                        NotificationLevel::Warning,
+                        "OiGitToolBox",
+                        tr(
+                            zh,
+                            "按远端排除需要 `process:git` 权限。为保留排除规则，本次已跳过 Fetch。",
+                            "Filtering remotes requires `process:git`. Fetch skipped to respect exclusions.",
+                        ),
+                    );
+                }
+            }
             Err(Error::Denied(_)) => {
                 if !silent || !self.warned_vcs_write_denied {
                     self.warned_vcs_write_denied = true;
@@ -156,7 +191,7 @@ impl AutoFetchState {
                         "OiGitToolBox",
                         tr(
                             zh,
-                            "需要授予可选权限 `vcs.write` 才能执行后台 Fetch，请在 Settings › Plugins › OiGitToolBox 中启用。",
+                            "需要授予可选权限 `vcs.write` 才能执行 Fetch，请在 Settings › Plugins › OiGitToolBox 中启用。",
                             "Optional capability `vcs.write` is required for Fetch. Please grant it in Settings › Plugins › OiGitToolBox.",
                         ),
                     );
@@ -175,13 +210,13 @@ impl AutoFetchState {
     }
 }
 
+/// 仅拉取未排除的远端。返回是否真正完成了拉取，取消、拒绝授权或进程失败时不更新时间戳。
 fn fetch_excluding_remotes(
     project: &Project,
     repo_root: &str,
     excluded: &[String],
     task: &openidea_plugin::Task,
-    zh: bool,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let remotes = project.vcs_remotes()?;
     let active: Vec<String> = remotes
         .into_iter()
@@ -189,7 +224,7 @@ fn fetch_excluding_remotes(
         .filter(|name| !excluded.iter().any(|e| e.trim() == name))
         .collect();
     if active.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let total = active.len() as u32;
     for (idx, remote) in active.iter().enumerate() {
@@ -197,18 +232,15 @@ fn fetch_excluding_remotes(
             return Err(Error::Cancelled);
         }
         task.report(idx as u32, Some(total), Some(remote));
-        if let Err(err) = run_git_in_repo(project, repo_root, &["fetch", "--prune", remote]) {
-            match err {
-                crate::git_cli::GitCliError::PermissionDenied => {
-                    // 未授予 process:git 时安全回退到原生 vcs_fetch
-                    notify_git_cli_error(&err, zh);
-                    return project.vcs_fetch();
-                }
-                crate::git_cli::GitCliError::Failed(msg) => return Err(Error::Failed(msg)),
-            }
-        }
+        // 原生 vcs_fetch 固定使用 --all，回退会重新访问已明确排除的远端。
+        run_git_in_repo(project, repo_root, &["fetch", "--prune", "--", remote]).map_err(
+            |err| match err {
+                GitCliError::PermissionDenied => Error::Denied("process:git".into()),
+                GitCliError::Failed(msg) => Error::Failed(msg),
+            },
+        )?;
     }
-    Ok(())
+    Ok(true)
 }
 
 pub fn is_repo_excluded(repo_root: &str, exclude_repos: &[String]) -> bool {

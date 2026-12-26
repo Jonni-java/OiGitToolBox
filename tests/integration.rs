@@ -192,6 +192,84 @@ fn triggers_behind_tracker_auto_fetch_and_project_close_warning() {
         .any(|n| n.body.contains("2 uncommitted") && n.body.contains("1 unpushed")));
 }
 
+/// 模拟多远端授权组合，检查定时任务和手动入口都不会越过排除项。
+#[test]
+fn filtered_fetch_respects_both_grants_and_never_falls_back_to_all() {
+    for (write, process, exclude_all) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+        (true, true, false),
+    ] {
+        let mut caps = vec![
+            "project.read",
+            "vcs.read",
+            "storage",
+            "events",
+            "editor.read",
+        ];
+        if write {
+            caps.push("vcs.write");
+        }
+        if process {
+            caps.push("process:git");
+        }
+        let host = MockHost::install().with_capabilities(&caps);
+        host.set_setting("autoFetchGraceSeconds", "0");
+        host.set_setting(
+            "autoFetchExcludeRemotes",
+            if exclude_all {
+                r#"["origin","backup"]"#
+            } else {
+                r#"["origin"]"#
+            },
+        );
+        host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+        host.set_vcs_remotes(&[
+            ("origin", "git@github.com:demo/a.git"),
+            ("backup", "git@gitlab.com:demo/a.git"),
+        ]);
+        host.on_process("git", |_, _| Ok(git_success("")));
+        let mut plugin = OiGitToolBox::default();
+        plugin
+            .activate(&host.context("suncall.oi.gittoolbox"))
+            .unwrap();
+        let ctx = host.invocation();
+        for _ in 0..2 {
+            plugin.handle_events(&[Event::Scheduled], &ctx);
+        }
+        plugin.run_command("fetch-now", &ctx, None).unwrap();
+        let allowed = write && process && !exclude_all;
+        assert_eq!(
+            host.fetches(),
+            0,
+            "filtered fetch must never run for all remotes"
+        );
+        let commands = host.process_runs();
+        let fetches: Vec<_> = commands
+            .iter()
+            .filter(|r| r.args.iter().any(|a| a == "fetch"))
+            .collect();
+        assert_eq!(fetches.len(), if allowed { 2 } else { 0 });
+        assert!(fetches.iter().all(|r| r.args.last().unwrap() == "backup"));
+        assert_eq!(
+            host.storage().contains_key("autofetch.last./project"),
+            allowed
+        );
+        if !write || !process {
+            let needed = if !write { "vcs.write" } else { "process:git" };
+            assert_eq!(
+                host.notifications()
+                    .iter()
+                    .filter(|n| n.body.contains(needed))
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
 /// 构造隔离的成功进程响应，所有 Git 写操作只检查命令参数。
 fn git_success(stdout: &str) -> ProcessOutput {
     ProcessOutput {

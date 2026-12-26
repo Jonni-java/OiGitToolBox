@@ -42,6 +42,7 @@ Inspecting commit history and managing daily Git tasks often requires switching 
 ### 2.3 Auto Fetch & Behind Tracker
 
 - Silent background fetch on configurable intervals (1–480 min) with startup grace period, excluded repo roots, and excluded remote names.
+- Both automatic and manual fetch require `vcs.write`. Remote exclusions also require `process:git` to fetch only the allowed remotes. Missing permissions or an empty list of eligible remotes skip the fetch and leave the last success time unchanged.
 - Notifies you when the current branch falls behind remote (`behind` count increases), with a quick refresh button.
 
 ### 2.4 Commit Checks, Gitmoji & Branch/Issue References
@@ -107,7 +108,7 @@ Open **Settings › Plugins › OiGitToolBox** (supports **Global** and **This p
 | `project.read` / `editor.read` / `vcs.read` / `events` / `storage` | Required | Low | Read project/editor state, VCS blame/status, handle events, and persist preferences |
 | `vcs.write` | Optional | Medium | Background Auto Fetch & Fetch Now; safely skipped with guidance if denied |
 | `clipboard` / `clipboard.read` | Optional | Medium | Copy/read URLs and commit hashes; falls back to an input prompt if denied |
-| `process:git` | Optional | High | Only used for branch switching, branch cleanup, tag pushing, HEAD tags, and multi-file commit diffs; degrades cleanly with permission guidance if denied |
+| `process:git` | Optional | High | Run Git for filtered fetch, branch switching and cleanup, tag pushes, HEAD tags and commit diffs |
 
 ## 6. Known Limitations
 
