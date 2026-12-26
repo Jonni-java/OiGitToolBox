@@ -724,6 +724,32 @@ fn project_view_preview_uses_selected_file_for_code_and_commit() {
 }
 
 #[test]
+fn blame_details_require_an_editor_but_status_links_keep_their_fallback() {
+    let mut plugin = OiGitToolBox::default();
+    let active = remote_menu_host();
+    open_menu_editor(&mut plugin, &active);
+    active.answer_next_prompt(Some(&["copy-hash"]));
+    plugin
+        .run_command("show-blame-details", &active.invocation(), None)
+        .unwrap();
+    assert_eq!(active.clipboard().as_deref(), Some("aaaaaaaaaaaa"));
+
+    let closed = remote_menu_host();
+    closed.answer_next_prompt(Some(&["copy-hash"]));
+    plugin
+        .run_command("show-blame-details", &closed.invocation(), None)
+        .unwrap();
+    assert_eq!(closed.clipboard(), None);
+    plugin
+        .run_command("copy-remote-link", &closed.invocation(), None)
+        .unwrap();
+    assert_eq!(
+        closed.clipboard().as_deref(),
+        Some("https://github.com/suncall/oi/blob/main/a.rs#L2")
+    );
+}
+
+#[test]
 fn handles_optional_process_git_graceful_degradation_and_execution() {
     // 1. 未授予 process:git 时不崩溃，弹出授权引导
     let denied_host = MockHost::install().with_capabilities(&[

@@ -85,9 +85,9 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 
 | 功能 | Windows / Linux | macOS | Find Action 命令名 |
 |---|---|---|---|
-| 查看当前行 Blame 详情 | `Shift+Alt+B` | `Shift+Option+B` | `OiGitToolBox: Show Line Blame Details` |
-| 切换最近使用的分支 | `Shift+Alt+G` | `Shift+Option+G` | `OiGitToolBox: Switch Recent Branch` |
-| 在远程仓库打开当前文件/行 | `Shift+Alt+O` | `Shift+Option+O` | `OiGitToolBox: Open in Remote Repository` |
+| 查看当前行 Blame 详情 | `Shift+Alt+B` | `Shift+Option+B` | `Show Line Blame Details` |
+| 切换最近使用的分支 | `Shift+Alt+G` | `Shift+Option+G` | `Switch Recent Branch` |
+| 在远程仓库打开当前文件/行 | `Shift+Alt+O` | `Shift+Option+O` | `Open in Remote Repository` |
 
 可在 **Settings › Keymap** 搜索 `OiGitToolBox` 修改或补充绑定，也可以通过 Find Action（macOS `⌘⇧A` / Windows & Linux `Ctrl+Shift+A`）执行全部 21 个命令。
 
@@ -96,8 +96,8 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 - **底部状态栏右侧**：
   - 点击 `👤 作者 · 时间 · 模式`（`line-blame`）向上衍生模式切换与当前行操作菜单；
   - 点击 `⎇ 分支 ↑↓ · Δ`（`git-status`）向上衍生 Fetch、分支清理、标签推送与远端链接菜单。
-- **编辑器右键菜单**：查看 Blame 详情、查看提交变更、在远程仓库打开/复制链接。
-- **Project View 右键菜单**：打开远程仓库、复制链接、立即执行 Fetch。
+- **编辑器右键 › OiGitToolBox** 可查看当前行 Blame 详情、查看提交变更、打开远程链接或复制链接。查看 Blame 详情需要有活跃的文本编辑器。
+- **项目树右键 › OiGitToolBox** 可打开或复制所选文件或目录的远程链接，也可立即执行 Fetch。文件链接指向整个文件，不带编辑器行号。
 - **Commit 消息栏菜单**：插入 Gitmoji、插入分支 / Issue 引用。
 - **Tools 主菜单**：切换最近分支、分支清理、推送标签、立即 Fetch、剪贴板跳转本地、检查未提交/未推送变更、显隐 Inline Blame。
 

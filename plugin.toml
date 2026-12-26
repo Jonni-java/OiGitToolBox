@@ -29,143 +29,147 @@ optional = ["vcs.write", "clipboard", "clipboard.read", "process:git", "net:ask"
 
 [[contributes.commands]]
 id = "fetch-now"
-title = "OiGitToolBox: Fetch Now"
+title = "Fetch Now"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "toggle-autofetch"
-title = "OiGitToolBox: Toggle Auto Fetch"
+title = "Toggle Auto Fetch"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "toggle-inline-blame"
-title = "OiGitToolBox: Toggle Inline Blame"
+title = "Toggle Inline Blame"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "cycle-inline-blame-mode"
-title = "OiGitToolBox: Cycle Inline Blame Display Mode"
+title = "Cycle Inline Blame Display Mode"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "set-inline-blame-mode"
-title = "OiGitToolBox: Set Inline Blame Display Mode"
+title = "Set Inline Blame Display Mode"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "show-blame-details"
-title = "OiGitToolBox: Show Line Blame Details"
+title = "Show Line Blame Details"
 category = "OiGitToolBox"
-when = "editorFocus"
+# 右键菜单可能暂时接管键盘焦点，但文本编辑器仍然处于活跃状态。
+when = "textEditorActive"
 
 [[contributes.commands]]
 id = "copy-line-commit-hash"
-title = "OiGitToolBox: Copy Current Line Commit Hash"
+title = "Copy Current Line Commit Hash"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "show-commit-diff"
-title = "OiGitToolBox: Show Current Line Commit Changes"
+title = "Show Current Line Commit Changes"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "recent-branches"
-title = "OiGitToolBox: Switch Recent Branch"
+title = "Switch Recent Branch"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "branch-cleanup"
-title = "OiGitToolBox: Cleanup Outdated/Merged Branches"
+title = "Cleanup Outdated/Merged Branches"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "push-selected-tags"
-title = "OiGitToolBox: Push Selected Tags on Current Branch"
+title = "Push Selected Tags on Current Branch"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "commit-insert-gitmoji"
-title = "OiGitToolBox: Insert Gitmoji"
+title = "Insert Gitmoji"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "commit-insert-reference"
-title = "OiGitToolBox: Insert Branch / Issue Reference"
+title = "Insert Branch / Issue Reference"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "open-in-remote"
-title = "OiGitToolBox: Open in Remote Repository"
+title = "Open in Remote Repository"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "copy-remote-link"
-title = "OiGitToolBox: Copy Remote Repository Link"
+title = "Copy Remote Repository Link"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "open-commit-in-remote"
-title = "OiGitToolBox: Open Current Line Commit in Remote"
+title = "Open Current Line Commit in Remote"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "open-pr-url"
-title = "OiGitToolBox: Open Create Pull Request Page"
+title = "Open Create Pull Request Page"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "navigate-from-clipboard"
-title = "OiGitToolBox: Navigate to File from Clipboard Link"
+title = "Navigate to File from Clipboard Link"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "check-pending-changes"
-title = "OiGitToolBox: Check Pending Changes / Unpushed Commits"
+title = "Check Pending Changes / Unpushed Commits"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "test-issue-rules"
-title = "OiGitToolBox: Test Issue Rules"
+title = "Test Issue Rules"
 category = "OiGitToolBox"
 
 [[contributes.commands]]
 id = "refresh-status"
-title = "OiGitToolBox: Refresh Git Status Decorations"
+title = "Refresh Git Status Decorations"
 category = "OiGitToolBox"
 
-# ---- Menus (strictly <= API 1.18 slots) ----
+# ---- Menus ----
 
 [[contributes.menus]]
 menu = "editor.context"
 command = "show-blame-details"
-when = "editorFocus"
+submenu = "OiGitToolBox"
 
 [[contributes.menus]]
 menu = "editor.context"
 command = "show-commit-diff"
-when = "editorFocus"
+submenu = "OiGitToolBox"
 
 [[contributes.menus]]
 menu = "editor.context"
 command = "open-in-remote"
-when = "editorFocus"
+submenu = "OiGitToolBox"
 
 [[contributes.menus]]
 menu = "editor.context"
 command = "copy-remote-link"
-when = "editorFocus"
+submenu = "OiGitToolBox"
 
 [[contributes.menus]]
 menu = "projectView.context"
 command = "open-in-remote"
+submenu = "OiGitToolBox"
 
 [[contributes.menus]]
 menu = "projectView.context"
 command = "copy-remote-link"
+submenu = "OiGitToolBox"
 
 [[contributes.menus]]
 menu = "projectView.context"
 command = "fetch-now"
+submenu = "OiGitToolBox"
 
 [[contributes.menus]]
 menu = "commit.message"

@@ -83,13 +83,18 @@ Requires OpenIDEA `v0.1.56` or newer (Plugin API `^1.19`).
 
 | Action | Windows / Linux | macOS | Find Action |
 |---|---|---|---|
-| Show Line Blame Details | `Shift+Alt+B` | `Shift+Option+B` | `OiGitToolBox: Show Line Blame Details` |
-| Switch Recent Branch | `Shift+Alt+G` | `Shift+Option+G` | `OiGitToolBox: Switch Recent Branch` |
-| Open in Remote Repository | `Shift+Alt+O` | `Shift+Option+O` | `OiGitToolBox: Open in Remote Repository` |
+| Show Line Blame Details | `Shift+Alt+B` | `Shift+Option+B` | `Show Line Blame Details` |
+| Switch Recent Branch | `Shift+Alt+G` | `Shift+Option+G` | `Switch Recent Branch` |
+| Open in Remote Repository | `Shift+Alt+O` | `Shift+Option+O` | `Open in Remote Repository` |
 
 All 21 commands are available via Find Action (macOS `⌘⇧A`, Windows/Linux `Ctrl+Shift+A`) and can be rebound in **Settings › Keymap** (search `OiGitToolBox`).
 
-### 4.2 Settings Pages
+### 4.2 Context menus
+
+- Right-click in the editor and choose **OiGitToolBox** to view line blame details, inspect commit changes, or open or copy a remote link. Line blame details require an active text editor.
+- Right-click a file or folder in Project View and choose **OiGitToolBox** to open or copy its remote link or run Fetch Now. File links refer to the whole file without a line number.
+
+### 4.3 Settings Pages
 
 Open **Settings › Plugins › OiGitToolBox** (supports **Global** and **This project** overrides) for 5 organized configuration pages:
 

@@ -937,21 +937,23 @@ fn fetch_line_blame_quiet(
     cache.get_or_fetch_line(project, path, line0).ok().flatten()
 }
 
+/// 从本次调用的文本编辑器获取路径和 0-based 行号；没有编辑器时返回 `None`。
+fn editor_line_location(ctx: &Invocation) -> Option<(String, u32)> {
+    let editor = ctx.editor()?;
+    let line0 = editor
+        .selections()
+        .ok()
+        .and_then(|s| s.first().map(|r| r.start.line))
+        .unwrap_or(0);
+    Some((editor.path(), line0))
+}
+
 /// 优先读取当前聚焦编辑器的路径与行号；状态栏失焦触发命令时回退到最近记录的活跃行。
 pub fn resolve_active_line_location(
     cache: &BlameCache,
     ctx: &Invocation,
 ) -> Option<(String, u32)> {
-    if let Some(editor) = ctx.editor() {
-        let path = editor.path();
-        let line0 = editor
-            .selections()
-            .ok()
-            .and_then(|s| s.first().map(|r| r.start.line))
-            .unwrap_or(0);
-        return Some((path, line0));
-    }
-    cache.last_active_location()
+    editor_line_location(ctx).or_else(|| cache.last_active_location())
 }
 
 /// 命令：`show-blame-details`（弹出当前行提交摘要与操作面板）。
@@ -964,7 +966,8 @@ pub fn show_blame_details(
     let Some(project) = ctx.project() else {
         return Ok(());
     };
-    let Some((path, line0)) = resolve_active_line_location(cache, ctx) else {
+    // 直接调用命令可能绕过清单的 when 条件，不能展示已关闭文件的历史位置。
+    let Some((path, line0)) = editor_line_location(ctx) else {
         host::notify(
             NotificationLevel::Info,
             "OiGitToolBox",
