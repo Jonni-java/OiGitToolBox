@@ -3,7 +3,7 @@
 专为 **OpenIDEA**（`v0.1.56+`，API `^1.19`）打造的 Git 全能效率增强插件（对标 JetBrains IDEA 的 GitToolBox）。
 
 - **右键菜单** 在编辑器或项目树中右键选择 **OiGitToolBox**。编辑器链接保留行号或选区，项目树链接指向所选文件或目录。
-- **行级 Inline Blame 与 Hover 详情卡**：支持仅当前行（`current-line`）、提交块首行 0ms 预铺（`commit-blocks`）、全行 0ms 预铺（`all-lines`）三种模式，支持自定义配色、空白行隐藏、大文件保护与自动 `#123` / 自定义规则 Issue 超链接。
+- **行级 Inline Blame 与悬停详情卡**支持仅当前行（`current-line`）、提交块首行预铺（`commit-blocks`）、全行预铺（`all-lines`）三种模式，支持自定义配色、空白行隐藏、大文件保护与自动 `#123` 或自定义规则 Issue 超链接。
 - **底部衍生 Blame 菜单与提交对比**：底部 `line-blame` 按钮常驻展示当前模式，点击向上衍生菜单直接单选切换并持久化模式，或一键复制 Hash、查看提交修改 Diff、跳转远程仓库；同时支持 `Shift+Alt+B`（macOS `Shift+Option+B`）。
 - **Code Vision 变更提示**：可选在类/方法上方展示缓存的最近变更时间与 Issue 编号。
 - **Project View 与状态栏装饰**：项目树与底部状态栏展示分支名、领先/落后提交数、未提交变更数（`N Δ` / `∅`）、HEAD Tag，左侧 `git-status` 菜单聚焦同步、分支与远端链接。
@@ -15,4 +15,6 @@
 
 **作者网站**：SunCall（日出来电）— [suncall.net](https://suncall.net)
 
-**已知限制**：仅适用于 OpenIDEA，不可用于 JetBrains IDEA；超过配置阈值的超大文件自动跳过行内 Blame 渲染；单行跟随模式受宿主光标节流约束，切换至 `commit-blocks` 或 `all-lines` 可实现 0ms 无感切行。
+**已知限制**
+
+仅适用于 OpenIDEA。超过配置阈值的大文件会跳过行内 Blame 渲染。仅当前行模式可能滞后数百毫秒，`commit-blocks` 和 `all-lines` 会提前显示记录。

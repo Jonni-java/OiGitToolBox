@@ -1,6 +1,7 @@
 //! 行级 Inline Blame 装饰、Markdown Hover 详情、Commit 变更对比与 Code Vision。
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::LazyLock;
 
 use openidea_plugin::inlay_hints::{Document as InlayDocument, InlayHint, InlayKind};
 use openidea_plugin::{
@@ -23,6 +24,11 @@ pub const STORAGE_BLAME_HIDDEN_KEY: &str = "inline_blame.hidden";
 const MAX_CACHED_FILES: usize = 64;
 const MAX_PREPOPULATED_DECORATIONS: usize = 10_000;
 const UNCOMMITTED_HASH_PREFIX: &str = "00000000";
+// 仅保留当前文件的热点提交，最多约 1 MiB Markdown。长正文照常展示，不截断。
+const MAX_CACHED_HOVERS: usize = 128;
+const MAX_CACHED_HOVER_BYTES: usize = 8 * 1024;
+static ISSUE_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"#(\d+)\b").expect("内置 Issue 编号正则必须有效"));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LineMeta {
@@ -37,8 +43,62 @@ struct CachedFileBlame {
     sorted_lines: Vec<BlameLine>,
     commits: HashMap<String, CommitInfo>,
     commits_loaded: bool,
-    doc_version: u64,
+    doc_version: Option<u64>,
     line_meta: Vec<LineMeta>,
+}
+
+/// 同一文件中同一次提交可跨行复用详情，行尾的列位置和格式仍按当前行计算。
+struct CachedHover {
+    age_minutes: i64,
+    detailed: bool,
+    zh: bool,
+    markdown: String,
+}
+
+/// 当前文件的远程链接、已合并的 Issue 规则和悬停正文，切换文件或失效时整组释放。
+struct HoverCache {
+    remote: Option<RemoteRepo>,
+    rules: Vec<CompiledIssueRule>,
+    by_commit: HashMap<String, CachedHover>,
+}
+
+impl HoverCache {
+    /// 根据提交及本次可用的日志信息返回完整 Markdown。相对时间按提交时间跨分钟刷新。
+    fn markdown(
+        &mut self,
+        line: &BlameLine,
+        detail: Option<&CommitInfo>,
+        now: i64,
+        zh: bool,
+    ) -> String {
+        let age_minutes = now.saturating_sub(line.date).max(0) / 60;
+        let detailed = detail.is_some();
+        if let Some(hit) = self.by_commit.get(&line.commit)
+            && hit.age_minutes == age_minutes
+            && hit.detailed == detailed
+            && hit.zh == zh
+        {
+            return hit.markdown.clone();
+        }
+
+        let markdown =
+            format_markdown_hover(line, detail, self.remote.as_ref(), &self.rules, now, zh);
+        if markdown.len() <= MAX_CACHED_HOVER_BYTES && !is_uncommitted(&line.commit) {
+            if self.by_commit.len() >= MAX_CACHED_HOVERS {
+                self.by_commit.clear();
+            }
+            self.by_commit.insert(
+                line.commit.clone(),
+                CachedHover {
+                    age_minutes,
+                    detailed,
+                    zh,
+                    markdown: markdown.clone(),
+                },
+            );
+        }
+        markdown
+    }
 }
 
 /// 编辑器 Blame 刷新结果，用于区分全量刷新（含状态栏）、仅行内热更新及无变化短路。
@@ -57,8 +117,11 @@ pub struct BlameCache {
     entries: HashMap<String, CachedFileBlame>,
     remote_by_project: HashMap<String, (u64, Option<RemoteRepo>)>,
     compiled_issues: Vec<CompiledIssueRule>,
-    last_rendered: Option<(String, u32, u64, u64, InlineBlameDisplayMode)>,
-    last_prepopulated: Option<(String, u64, u64, InlineBlameDisplayMode)>,
+    // 只属于当前文件的同一份快照。换文件、替换快照或修改配置时统一失效。
+    active_hover: Option<HoverCache>,
+    last_rendered_line: Option<u32>,
+    last_prepopulated: Option<InlineBlameDisplayMode>,
+    inline_cleared: bool,
     pub runtime_inline_hidden: bool,
     pub runtime_mode_override: Option<InlineBlameDisplayMode>,
     pub last_caret_line_by_file: HashMap<String, u32>,
@@ -66,8 +129,30 @@ pub struct BlameCache {
 }
 
 impl BlameCache {
+    /// 记录光标位置供状态栏命令回退使用。同文件切行只更新行号，避免重复分配路径。
+    fn remember_caret(&mut self, path: &str, line0: u32) {
+        if self.last_active_path.as_deref() != Some(path) {
+            self.clear_rendered_state();
+            self.last_active_path = Some(path.to_owned());
+        }
+        if let Some(line) = self.last_caret_line_by_file.get_mut(path) {
+            *line = line0;
+        } else {
+            self.last_caret_line_by_file.insert(path.to_owned(), line0);
+        }
+    }
+
+    /// 宿主清空装饰时会广播整组快照。隐藏期间只清理一次，失败时保留重试机会。
+    fn clear_inline_once(&mut self) {
+        if !self.inline_cleared {
+            self.inline_cleared = host::clear_decorations(INLINE_BLAME_SET_ID).is_ok();
+        }
+    }
+
+    /// 更新自定义 Issue 规则，并丢弃基于旧规则生成的悬停链接。
     pub fn set_issue_rules(&mut self, rules: &[IssueRule]) {
         self.compiled_issues = compile_issue_rules(rules);
+        self.clear_rendered_state();
     }
 
     /// 返回最近一次活跃编辑器的 `(文件路径, 0-based 行号)`，用于底部状态栏失焦时回退定位。
@@ -123,9 +208,7 @@ impl BlameCache {
 
     /// 判断指定文件在当前缓存版本与显示模式下是否已完成预铺渲染。
     pub fn is_prepopulated_for(&self, path: &str, mode: InlineBlameDisplayMode) -> bool {
-        self.last_prepopulated
-            .as_ref()
-            .is_some_and(|(p, _, ep, m)| p == path && *ep == self.epoch && *m == mode)
+        self.last_active_path.as_deref() == Some(path) && self.last_prepopulated == Some(mode)
     }
 
     /// 从 `host::storage` 加载上次持久化的显示模式与行尾开关状态，避免重启后重新设置。
@@ -172,32 +255,27 @@ impl BlameCache {
         let _ = host::storage::delete(STORAGE_BLAME_HIDDEN_KEY);
     }
 
+    /// 仓库或设置变更后，旧版本的行记录、远程地址和悬停卡都不能再用于渲染。
     pub fn invalidate_all(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
-        self.last_rendered = None;
-        self.last_prepopulated = None;
+        self.clear_rendered_state();
     }
 
+    /// 移除指定文件的记录及其渲染标记，不影响其他文件。
     pub fn invalidate_file(&mut self, path: &str) {
-        self.entries.remove(path);
-        if self
-            .last_rendered
-            .as_ref()
-            .is_some_and(|(p, _, _, _, _)| p == path)
-        {
-            self.last_rendered = None;
+        if self.last_active_path.as_deref() == Some(path) {
+            self.clear_rendered_state();
         }
-        if self
-            .last_prepopulated
-            .as_ref()
-            .is_some_and(|(p, _, _, _)| p == path)
-        {
-            self.last_prepopulated = None;
+        // 保存后重新加载同一路径时，旧的队列项不能提前淘汰这次刚加载的缓存。
+        if self.entries.remove(path).is_some() {
+            self.order.retain(|p| p != path);
         }
     }
 
+    /// 丢弃当前快照的渲染记录和悬停内容，保留各文件的 Blame 原始数据。
     pub fn clear_rendered_state(&mut self) {
-        self.last_rendered = None;
+        self.active_hover = None;
+        self.last_rendered_line = None;
         self.last_prepopulated = None;
     }
 
@@ -254,7 +332,7 @@ impl BlameCache {
         Ok(())
     }
 
-    /// 光标停稳 (`settled = true`) 后惰性加载提交完整信息，用于补齐 Hover 正文与作者邮箱。
+    /// 在光标停稳或打开预览时按文件加载日志。仅当可见的单行装饰获得新详情时返回 true。
     fn ensure_commits_loaded(&mut self, project: &Project, path: &str) -> bool {
         let needs_load = self
             .entries
@@ -269,12 +347,24 @@ impl BlameCache {
         {
             entry.commits = commits_vec.into_iter().map(|c| (c.id.clone(), c)).collect();
             entry.commits_loaded = true;
-            return !entry.commits.is_empty();
+            // 预览也会先于停稳事件读到日志。只让对应行的绘制标记失效，保留已加载的正文。
+            if self.last_active_path.as_deref() == Some(path)
+                && !self.inline_cleared
+                && let Some(line) = self.last_rendered_line.and_then(|n| entry.by_line.get(&n))
+                && entry.commits.contains_key(&line.commit)
+            {
+                self.last_rendered_line = None;
+                return true;
+            }
         }
         false
     }
 
+    /// 缓存文件的逐行记录，新快照不能沿用旧正文或相同行号的渲染标记。
     pub fn insert(&mut self, path: String, mut lines: Vec<BlameLine>) {
+        if self.last_active_path.as_ref() == Some(&path) {
+            self.clear_rendered_state();
+        }
         if !self.entries.contains_key(&path) {
             while self.order.len() >= MAX_CACHED_FILES {
                 if let Some(oldest) = self.order.pop_front() {
@@ -293,7 +383,7 @@ impl BlameCache {
                 sorted_lines: lines,
                 commits: HashMap::new(),
                 commits_loaded: false,
-                doc_version: 0,
+                doc_version: None,
                 line_meta: Vec::new(),
             },
         );
@@ -303,12 +393,34 @@ impl BlameCache {
         if let Some(entry) = self.entries.get_mut(path)
             && entry.epoch == self.epoch
         {
-            if !entry.line_meta.is_empty() && entry.doc_version == doc_version {
+            if !entry.line_meta.is_empty() && entry.doc_version == Some(doc_version) {
                 return;
             }
             entry.line_meta = compute_line_meta(text);
-            entry.doc_version = doc_version;
+            entry.doc_version = Some(doc_version);
         }
+    }
+
+    /// 为当前文件取得同一版本的行数据及悬停缓存。连续切行无需再向宿主查询项目根路径。
+    fn render_sources(
+        &mut self,
+        project: &Project,
+        path: &str,
+        cfg: &Config,
+    ) -> Option<(&CachedFileBlame, &mut HoverCache)> {
+        if self.active_hover.is_none() {
+            let remote = self.get_or_fetch_remote(project, cfg);
+            self.active_hover = Some(HoverCache {
+                rules: effective_issue_rules(&self.compiled_issues, remote.as_ref()),
+                remote,
+                by_commit: HashMap::new(),
+            });
+        }
+        let entry = self
+            .entries
+            .get(path)
+            .filter(|entry| entry.epoch == self.epoch)?;
+        Some((entry, self.active_hover.as_mut()?))
     }
 
     fn get_or_fetch_remote(&mut self, project: &Project, cfg: &Config) -> Option<RemoteRepo> {
@@ -409,23 +521,34 @@ pub fn effective_issue_rules(
     remote: Option<&RemoteRepo>,
 ) -> Vec<CompiledIssueRule> {
     let mut rules = custom.to_vec();
-    if let Some(tpl) = remote.and_then(RemoteRepo::issue_url_template)
-        && let Ok(re) = Regex::new(r"#(\d+)\b")
-    {
+    if let Some(tpl) = remote.and_then(RemoteRepo::issue_url_template) {
         rules.push(CompiledIssueRule {
-            regex: re,
+            regex: ISSUE_NUMBER.clone(),
             url_template: tpl,
         });
     }
     rules
 }
 
-/// 构建悬停 Markdown 详情卡片。
+/// 构建单条悬停 Markdown，传入的自定义规则优先于托管平台的默认规则。
 pub fn build_markdown_hover(
     line: &BlameLine,
     commit_detail: Option<&CommitInfo>,
     remote: Option<&RemoteRepo>,
     compiled_issues: &[CompiledIssueRule],
+    now_secs: i64,
+    zh: bool,
+) -> String {
+    let rules = effective_issue_rules(compiled_issues, remote);
+    format_markdown_hover(line, commit_detail, remote, &rules, now_secs, zh)
+}
+
+/// 使用已合并的规则生成悬停正文，批量渲染时共享正则与远程地址。
+fn format_markdown_hover(
+    line: &BlameLine,
+    commit_detail: Option<&CommitInfo>,
+    remote: Option<&RemoteRepo>,
+    rules: &[CompiledIssueRule],
     now_secs: i64,
     zh: bool,
 ) -> String {
@@ -438,13 +561,12 @@ pub fn build_markdown_hover(
         .to_string();
     }
 
-    let rules = effective_issue_rules(compiled_issues, remote);
     let short_hash: String = line.commit.chars().take(8).collect();
     let raw_subject = commit_detail
         .map(|c| c.subject.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(line.summary.as_str());
-    let linked_subject = linkify_issues_markdown_compiled(raw_subject, &rules);
+    let linked_subject = linkify_issues_markdown_compiled(raw_subject, rules);
 
     let author_line = match commit_detail {
         Some(c) if !c.author_email.is_empty() => format!("{} <{}>", c.author, c.author_email),
@@ -459,7 +581,7 @@ pub fn build_markdown_hover(
     if let Some(c) = commit_detail
         && !c.body.trim().is_empty()
     {
-        let linked_body = linkify_issues_markdown_compiled(c.body.trim(), &rules);
+        let linked_body = linkify_issues_markdown_compiled(c.body.trim(), rules);
         md.push_str("\n\n---\n\n");
         md.push_str(&linked_body);
     }
@@ -474,25 +596,15 @@ pub fn build_markdown_hover(
 }
 
 fn build_styled_decoration(
-    line0: u32,
     utf16_len: u32,
     blame: &BlameLine,
-    commit_detail: Option<&CommitInfo>,
-    remote: Option<&RemoteRepo>,
-    compiled_issues: &[CompiledIssueRule],
+    md_hover: String,
     cfg: &Config,
     now: i64,
     zh: bool,
 ) -> StyledDecoration {
+    let line0 = blame.line;
     let after_label = format_inline_label(blame, cfg, now, zh);
-    let md_hover = build_markdown_hover(
-        blame,
-        commit_detail,
-        remote,
-        compiled_issues,
-        now,
-        zh,
-    );
     let range = Range::new(
         Position::new(line0, utf16_len),
         Position::new(line0, utf16_len),
@@ -517,7 +629,7 @@ fn build_styled_decoration(
     }
 }
 
-/// 切换/打开文件或全量刷新时调用：根据当前显示模式（单行 / 0ms 提交块 / 0ms 全行）更新装饰。
+/// 用文档版本校验缓存并刷新行尾，返回状态栏是否需要同步。仅在 `allow_fetch` 时读取缺失的 Blame。
 pub fn update_editor_blame(
     cache: &mut BlameCache,
     project: &Project,
@@ -529,40 +641,48 @@ pub fn update_editor_blame(
     cfg: &Config,
     zh: bool,
 ) -> BlameUpdate {
-    cache.last_active_path = Some(path.to_string());
-    cache.last_caret_line_by_file.insert(path.to_string(), line0);
+    cache.remember_caret(path, line0);
     let mode = cache.effective_mode(cfg);
 
-    if !cfg.enabled || !cfg.inline_blame_enabled || cache.runtime_inline_hidden {
-        let render_key = (path.to_string(), line0, doc_version, cache.epoch, mode);
-        if cache.last_rendered.as_ref() == Some(&render_key) {
-            return BlameUpdate::Unchanged;
-        }
-        let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        cache.last_rendered = Some(render_key);
-        cache.last_prepopulated = None;
-        let quiet = if allow_fetch || cache.is_file_cached(path) {
-            fetch_line_blame_quiet(cache, project, path, line0)
-        } else {
-            None
-        };
-        return BlameUpdate::Updated(quiet);
-    }
-
-    if exceeds_max_lines(text, cfg.inline_blame_max_lines) {
-        let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        cache.last_rendered = Some((path.to_string(), line0, doc_version, cache.epoch, mode));
-        cache.last_prepopulated = None;
-        return BlameUpdate::Updated(None);
-    }
-
-    // 文档版本变化（用户在编辑器中新增/修改/撤销行）且允许拉取时，失效旧缓存以获取含未保存行的新 Blame
-    if allow_fetch
-        && let Some(entry) = cache.get_cached_entry(path)
-        && entry.doc_version != 0
-        && entry.doc_version != doc_version
+    // 隐藏行尾后状态栏仍然跟随编辑；必须先判断版本，否则重新显示时也可能读到旧行。
+    if let Some(version) = cache
+        .get_cached_entry(path)
+        .and_then(|entry| entry.doc_version)
+        && version != doc_version
     {
         cache.invalidate_file(path);
+    }
+
+    if !cache.is_inline_effectively_enabled(cfg) {
+        cache.clear_inline_once();
+        cache.clear_rendered_state();
+        if !cfg.enabled || (!cfg.status_bar_blame_enabled && !cfg.code_vision_enabled) {
+            return BlameUpdate::Updated(None);
+        }
+        let line = if allow_fetch {
+            fetch_line_blame_quiet(cache, project, path, line0)
+        } else {
+            cache.get_cached_line(path, line0).cloned()
+        };
+        if let Some(entry) = cache.entries.get_mut(path)
+            && entry.epoch == cache.epoch
+        {
+            entry.doc_version = Some(doc_version);
+        }
+        return BlameUpdate::Updated(line);
+    }
+
+    // 同一版本的行元数据包含末尾空行，停稳时可直接检查行数，避免每次遍历整个文件。
+    let too_large = match cache.get_cached_entry(path) {
+        Some(entry) if !entry.line_meta.is_empty() => {
+            entry.line_meta.len() > cfg.inline_blame_max_lines
+        }
+        _ => exceeds_max_lines(text, cfg.inline_blame_max_lines),
+    };
+    if too_large {
+        cache.clear_inline_once();
+        cache.clear_rendered_state();
+        return BlameUpdate::Updated(None);
     }
 
     if !cache.is_file_cached(path) {
@@ -570,29 +690,32 @@ pub fn update_editor_blame(
             return BlameUpdate::Unchanged;
         }
         if cache.ensure_file_cached(project, path).is_err() {
-            let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-            cache.last_rendered = Some((path.to_string(), line0, doc_version, cache.epoch, mode));
-            cache.last_prepopulated = None;
+            cache.clear_inline_once();
+            cache.clear_rendered_state();
             return BlameUpdate::Updated(None);
         }
     }
     cache.sync_line_meta(path, text, doc_version);
 
     match mode {
-        InlineBlameDisplayMode::CurrentLine => {
-            render_single_line_from_cache(cache, project, path, doc_version, line0, cfg, zh, false)
-        }
+        InlineBlameDisplayMode::CurrentLine => render_single_line_from_cache(
+            cache,
+            project,
+            path,
+            line0,
+            cfg,
+            zh,
+            RenderReason::Refresh,
+        ),
         InlineBlameDisplayMode::CommitBlocks | InlineBlameDisplayMode::AllLines => {
-            render_prepopulated_blame(cache, project, path, doc_version, line0, mode, cfg, zh)
+            render_prepopulated_blame(cache, project, path, line0, mode, cfg, zh)
         }
     }
 }
 
-/// 高频 `CaretMoved` 专用极速入口：
-/// - `CommitBlocks` / `AllLines` 模式下，若当前文件尚未预铺（例如 IDE 重启后直接点击恢复的已打开标签页），
-///   首次收到 `CaretMoved` 时补齐整文件预铺；此后移动均不重绘编辑器装饰（真正 0ms 响应），仅在 `settled == true` 时刷新状态栏。
-/// - `CurrentLine` 模式下，命中缓存时在 `settled == false` 阶段免 `editor.document()`、免 `vcs_log()` O(1) 秒出装饰；
-///   在 `settled == true` 时再同步文档版本与惰性拉取完整 Commit Hover 信息。
+/// 处理宿主发来的光标事件，返回行尾及状态栏的刷新结果。
+/// 单行模式在移动时直接读缓存，停稳后校验文档版本并补齐可见行的悬停详情。
+/// 预铺模式仅在缺少整份文件的装饰时补绘。隐藏时只在停稳后更新已启用的状态栏。
 pub fn update_caret_blame_fast(
     cache: &mut BlameCache,
     project: &Project,
@@ -603,15 +726,18 @@ pub fn update_caret_blame_fast(
     cfg: &Config,
     zh: bool,
 ) -> BlameUpdate {
-    cache.last_active_path = Some(path.to_string());
-    cache.last_caret_line_by_file.insert(path.to_string(), line0);
+    cache.remember_caret(path, line0);
     let mode = cache.effective_mode(cfg);
 
-    if mode != InlineBlameDisplayMode::CurrentLine {
+    if !cache.is_inline_effectively_enabled(cfg) {
+        // 关闭行尾时没有需要跟随光标绘制的内容。停稳后只同步启用的状态栏。
+        if !settled || !cfg.enabled || !cfg.status_bar_blame_enabled {
+            return BlameUpdate::Unchanged;
+        }
+    } else if mode != InlineBlameDisplayMode::CurrentLine {
         // IDE 重启恢复已打开标签页时可能未重发 FileOpened；首次收到 CaretMoved 时补齐整文件预铺，
         // 预铺完成后后续移动全部走 0ms 短路。
-        if cache.is_inline_effectively_enabled(cfg)
-            && !cache.is_prepopulated_for(path, mode)
+        if !cache.is_prepopulated_for(path, mode)
             && let Some(ed) = editor
             && let Ok(doc) = ed.document()
         {
@@ -635,29 +761,22 @@ pub fn update_caret_blame_fast(
             .cloned()
             .or_else(|| fetch_line_blame_quiet(cache, project, path, line0));
         return BlameUpdate::Updated(line_blame);
-    }
-
-    if !settled && cache.is_file_cached(path) && cache.has_line_meta(path) {
-        let doc_version = cache
-            .get_cached_entry(path)
-            .map(|e| e.doc_version)
-            .unwrap_or(0);
-        if !cfg.enabled || !cfg.inline_blame_enabled || cache.runtime_inline_hidden {
+    } else if !settled {
+        // 没有 Blame 时本次移动不能拉取数据，避免对大文件反复跨宿主读取全文。
+        let Some(entry) = cache.get_cached_entry(path) else {
             return BlameUpdate::Unchanged;
-        }
-        return match render_single_line_from_cache(
-            cache,
-            project,
-            path,
-            doc_version,
-            line0,
-            cfg,
-            zh,
-            false,
-        ) {
-            BlameUpdate::Updated(_) => BlameUpdate::CaretRenderedOnly,
-            other => other,
         };
+        if !entry.line_meta.is_empty() {
+            return render_single_line_from_cache(
+                cache,
+                project,
+                path,
+                line0,
+                cfg,
+                zh,
+                RenderReason::Moving,
+            );
+        }
     }
 
     let Some(ed) = editor else {
@@ -667,7 +786,6 @@ pub fn update_caret_blame_fast(
         return BlameUpdate::Unchanged;
     };
 
-    let was_cached = cache.is_file_cached(path);
     let res = update_editor_blame(
         cache,
         project,
@@ -680,102 +798,87 @@ pub fn update_caret_blame_fast(
         zh,
     );
 
-    if settled && (was_cached || cache.is_file_cached(path)) && cache.ensure_commits_loaded(project, path) {
+    // 只有实际展示的已提交行需要完整悬停详情。未提交、隐藏和空白行都不抢占日志读取。
+    if settled
+        && cache.is_inline_effectively_enabled(cfg)
+        && !cache.inline_cleared
+        && cache
+            .get_cached_line(path, line0)
+            .is_some_and(|b| !is_uncommitted(&b.commit))
+        && cache.ensure_commits_loaded(project, path)
+    {
         return render_single_line_from_cache(
             cache,
             project,
             path,
-            doc.version,
             line0,
             cfg,
             zh,
-            true,
+            RenderReason::Refresh,
         );
     }
 
-    // settled=false 阶段可能已先写入 last_rendered 并将状态吞为 CaretRenderedOnly，
-    // 光标停稳时若装饰未变（Unchanged），仍需把当前行 Blame 返回给状态栏与底部衍生菜单，避免卡在旧行/未提交行状态。
+    // 移动阶段已绘制行尾时，停稳仍需把当前行返回给状态栏及其菜单。
     if settled && matches!(res, BlameUpdate::Unchanged) {
-        let line_blame = cache
-            .get_cached_line(path, line0)
-            .cloned()
-            .or_else(|| fetch_line_blame_quiet(cache, project, path, line0));
-        return BlameUpdate::Updated(line_blame);
+        return BlameUpdate::Updated(cache.get_cached_line(path, line0).cloned());
     }
 
     res
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenderReason {
+    Moving,
+    Refresh,
+}
+
+/// 从已同步的文件快照绘制当前行，移动时不复制仅供状态栏使用的记录。
 fn render_single_line_from_cache(
     cache: &mut BlameCache,
     project: &Project,
     path: &str,
-    doc_version: u64,
     line0: u32,
     cfg: &Config,
     zh: bool,
-    force_refresh_hover: bool,
+    reason: RenderReason,
 ) -> BlameUpdate {
-    let mode = InlineBlameDisplayMode::CurrentLine;
-    let render_key = (path.to_string(), line0, doc_version, cache.epoch, mode);
-    if !force_refresh_hover && cache.last_rendered.as_ref() == Some(&render_key) {
+    if cache.last_rendered_line == Some(line0) {
         return BlameUpdate::Unchanged;
     }
 
-    if !cfg.enabled || !cfg.inline_blame_enabled || cache.runtime_inline_hidden {
-        let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        cache.last_rendered = Some(render_key);
-        return BlameUpdate::Updated(cache.get_cached_line(path, line0).cloned());
-    }
-
-    let (utf16_len, is_blank, blame_opt, commit_detail) = {
-        let Some(entry) = cache.get_cached_entry(path) else {
-            return BlameUpdate::Unchanged;
-        };
-        if entry.line_meta.len() > cfg.inline_blame_max_lines {
-            let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-            cache.last_rendered = Some(render_key);
-            return BlameUpdate::Updated(None);
-        }
-        let meta = entry.line_meta.get(line0 as usize).copied().unwrap_or_default();
-        let blame_opt = entry.by_line.get(&line0).cloned();
-        let commit_detail = blame_opt
-            .as_ref()
-            .filter(|b| !is_uncommitted(&b.commit))
-            .and_then(|b| entry.commits.get(&b.commit))
-            .cloned();
-        (meta.utf16_len, meta.is_blank, blame_opt, commit_detail)
+    let Some((entry, hover)) = cache.render_sources(project, path, cfg) else {
+        return BlameUpdate::Unchanged;
     };
-
-    if cfg.inline_blame_hide_on_blank_line && is_blank {
-        let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        cache.last_rendered = Some(render_key);
-        return BlameUpdate::Updated(blame_opt);
-    }
-
-    let Some(blame) = blame_opt else {
-        let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-        cache.last_rendered = Some(render_key);
-        return BlameUpdate::Updated(None);
+    let blame = entry.by_line.get(&line0);
+    let result = if reason == RenderReason::Moving {
+        BlameUpdate::CaretRenderedOnly
+    } else {
+        BlameUpdate::Updated(blame.cloned())
     };
-
-    let now = now_unix_secs();
-    let remote = cache.get_or_fetch_remote(project, cfg);
-    let deco = build_styled_decoration(
-        line0,
-        utf16_len,
-        &blame,
-        commit_detail.as_ref(),
-        remote.as_ref(),
-        &cache.compiled_issues,
-        cfg,
-        now,
-        zh,
-    );
-    let _ = host::set_styled_decorations(path, INLINE_BLAME_SET_ID, &[deco]);
-    cache.last_rendered = Some(render_key);
+    let applied = if let (Some(line), Some(meta)) = (blame, entry.line_meta.get(line0 as usize))
+        && entry.line_meta.len() <= cfg.inline_blame_max_lines
+        && !(cfg.inline_blame_hide_on_blank_line && meta.is_blank)
+    {
+        let now = now_unix_secs();
+        let deco = build_styled_decoration(
+            meta.utf16_len,
+            line,
+            hover.markdown(line, entry.commits.get(&line.commit), now, zh),
+            cfg,
+            now,
+            zh,
+        );
+        let sent = host::set_styled_decorations(path, INLINE_BLAME_SET_ID, &[deco]).is_ok();
+        cache.inline_cleared = false;
+        sent
+    } else {
+        cache.clear_inline_once();
+        cache.inline_cleared
+    };
+    // 宿主拒绝装饰时不记录已完成，下一次刷新仍能重试。
+    cache.last_rendered_line = applied.then_some(line0);
     cache.last_prepopulated = None;
-    BlameUpdate::Updated(Some(blame))
+    result
 }
 
 /// 0ms 预铺渲染：按 `CommitBlocks` 或 `AllLines` 一次性设置整文件装饰。
@@ -783,50 +886,31 @@ fn render_prepopulated_blame(
     cache: &mut BlameCache,
     project: &Project,
     path: &str,
-    doc_version: u64,
     line0: u32,
     mode: InlineBlameDisplayMode,
     cfg: &Config,
     zh: bool,
 ) -> BlameUpdate {
-    let prepop_key = (path.to_string(), doc_version, cache.epoch, mode);
-    if cache.last_prepopulated.as_ref() == Some(&prepop_key) {
+    if cache.is_prepopulated_for(path, mode) {
         return BlameUpdate::Updated(cache.get_cached_line(path, line0).cloned());
     }
 
-    let remote = cache.get_or_fetch_remote(project, cfg);
-    let now = now_unix_secs();
-
-    let decorations = {
-        let Some(entry) = cache.get_cached_entry(path) else {
-            return BlameUpdate::Unchanged;
-        };
-        if entry.line_meta.len() > cfg.inline_blame_max_lines {
-            let _ = host::clear_decorations(INLINE_BLAME_SET_ID);
-            cache.last_prepopulated = Some(prepop_key);
-            return BlameUpdate::Updated(None);
-        }
-        collect_prepopulated_decorations(
-            entry,
-            remote.as_ref(),
-            &cache.compiled_issues,
-            mode,
-            cfg,
-            now,
-            zh,
-        )
+    let Some((entry, hover)) = cache.render_sources(project, path, cfg) else {
+        return BlameUpdate::Unchanged;
     };
-
-    let _ = host::set_styled_decorations(path, INLINE_BLAME_SET_ID, &decorations);
-    cache.last_prepopulated = Some(prepop_key);
-    cache.last_rendered = None;
+    let decorations =
+        collect_prepopulated_decorations(entry, hover, mode, cfg, now_unix_secs(), zh);
+    let sent = host::set_styled_decorations(path, INLINE_BLAME_SET_ID, &decorations).is_ok();
+    cache.inline_cleared = false;
+    cache.last_prepopulated = sent.then_some(mode);
+    cache.last_rendered_line = None;
     BlameUpdate::Updated(cache.get_cached_line(path, line0).cloned())
 }
 
+/// 为提交块首行或所有可见行构建装饰，同一批预铺复用提交详情和统一的当前时间。
 fn collect_prepopulated_decorations(
     entry: &CachedFileBlame,
-    remote: Option<&RemoteRepo>,
-    compiled_issues: &[CompiledIssueRule],
+    hover: &mut HoverCache,
     mode: InlineBlameDisplayMode,
     cfg: &Config,
     now: i64,
@@ -850,18 +934,10 @@ fn collect_prepopulated_decorations(
             }
             last_commit = Some(blame.commit.as_str());
         }
-        let commit_detail = if !is_uncommitted(&blame.commit) {
-            entry.commits.get(&blame.commit)
-        } else {
-            None
-        };
         decos.push(build_styled_decoration(
-            blame.line,
             meta.utf16_len,
             blame,
-            commit_detail,
-            remote,
-            compiled_issues,
+            hover.markdown(blame, entry.commits.get(&blame.commit), now, zh),
             cfg,
             now,
             zh,
@@ -1459,6 +1535,67 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::config::IssueRule;
+
+    #[test]
+    fn hover_cache_tracks_relative_time_language_and_size_limits() {
+        let mut hover = HoverCache {
+            remote: None,
+            rules: Vec::new(),
+            by_commit: HashMap::new(),
+        };
+        let mut line = BlameLine {
+            line: 1,
+            commit: "a1234567".into(),
+            author: "Alice".into(),
+            date: 1_700_000_017,
+            summary: "test".into(),
+        };
+        let first = hover.markdown(&line, None, line.date + 59, true);
+        assert!(first.contains("刚刚"));
+        line.line = 2;
+        assert_eq!(hover.markdown(&line, None, line.date + 59, true), first);
+        assert_eq!(hover.by_commit.len(), 1);
+        assert!(
+            hover
+                .markdown(&line, None, line.date + 60, true)
+                .contains("1 分钟前")
+        );
+        assert!(
+            hover
+                .markdown(&line, None, line.date + 60, false)
+                .contains("1 minute ago")
+        );
+
+        for number in 0..=MAX_CACHED_HOVERS {
+            line.commit = format!("b{number:07x}");
+            let markdown = hover.markdown(&line, None, line.date, false);
+            assert!(markdown.contains(&line.commit));
+            assert!(hover.by_commit.len() <= MAX_CACHED_HOVERS);
+        }
+        line.commit = "feedface".into();
+        line.summary = "长正文".repeat(MAX_CACHED_HOVER_BYTES / 3);
+        let markdown = hover.markdown(&line, None, line.date, true);
+        assert!(markdown.contains(&line.summary));
+        assert!(!hover.by_commit.contains_key(&line.commit));
+    }
+
+    #[test]
+    fn repeated_saves_do_not_evict_the_current_file_early() {
+        let mut cache = BlameCache::default();
+        let path = "/repo/src/active.rs";
+        for _ in 0..MAX_CACHED_FILES {
+            cache.invalidate_file(path);
+            cache.insert(path.into(), vec![]);
+        }
+        for number in 1..MAX_CACHED_FILES {
+            cache.insert(format!("/repo/src/other{number}.rs"), vec![]);
+        }
+        assert!(cache.is_file_cached(path));
+        assert_eq!(cache.entries.len(), MAX_CACHED_FILES);
+        cache.insert("/repo/src/next.rs".into(), vec![]);
+        assert!(!cache.is_file_cached(path));
+        assert_eq!(cache.entries.len(), MAX_CACHED_FILES);
+    }
 
     #[test]
     fn formats_authors_and_inline_labels() {

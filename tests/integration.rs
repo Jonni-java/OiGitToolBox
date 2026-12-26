@@ -975,6 +975,329 @@ fn caret_moved_uses_cache_immediately_without_spawning_git_process() {
     assert!(!items_after[0].after.as_deref().unwrap().contains("second line"));
 }
 
+const CARET_PATH: &str = "/project/src/caret.rs";
+
+/// 生成宿主的光标事件，行号从零开始，停稳状态只描述本次位置。
+fn caret_event(line: u32, settled: bool) -> Event {
+    Event::Other {
+        kind: "caret-moved".into(),
+        data: serde_json::json!({
+            "path": CARET_PATH, "line": line, "col": 0, "settled": settled
+        })
+        .to_string(),
+    }
+}
+
+/// 用两次提交模拟跨提交及同提交切行，允许在测试中替换正文以判断日志的加载时机。
+fn set_caret_history(host: &MockHost, body: &str) {
+    let commit = CommitInfo {
+        id: "bbbbbbbb1234".into(),
+        short_id: "bbbbbbb".into(),
+        author: "Bob".into(),
+        author_email: "bob@example.com".into(),
+        date: 1_700_000_000,
+        subject: "fix: #42".into(),
+        body: body.into(),
+        parents: vec![],
+    };
+    let lines = (0..3)
+        .map(|line| BlameLine {
+            line,
+            commit: if line == 0 {
+                "aaaaaaaa1234".into()
+            } else {
+                commit.id.clone()
+            },
+            author: if line == 0 {
+                "Alice".into()
+            } else {
+                commit.author.clone()
+            },
+            date: commit.date,
+            summary: if line == 0 {
+                "first".into()
+            } else {
+                commit.subject.clone()
+            },
+        })
+        .collect();
+    host.set_vcs_reads(vec![commit], CARET_PATH, lines, None);
+}
+
+/// 打开固定的多行文件并预热 Blame，返回带宿主和插件状态的独立测试环境。
+fn open_caret_fixture() -> (MockHost, OiGitToolBox) {
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "vcs.read",
+        "events",
+        "storage",
+    ]);
+    host.set_vcs_status(Some(sample_status("main", 0, 0, 0)));
+    host.set_vcs_remotes(&[("origin", "git@github.com:example/one.git")]);
+    set_caret_history(&host, "Details #91");
+    host.open_editor(CARET_PATH, "rust", "one\n二🚀\nthree", &[(0, 0, 0, 0)]);
+    let mut plugin = OiGitToolBox::default();
+    plugin.activate(&host.context("suncall.oi.gittoolbox")).unwrap();
+    plugin.handle_events(&[Event::FileOpened(CARET_PATH.into())], &host.invocation());
+    (host, plugin)
+}
+
+/// 校验单行装饰没有残留在旧位置，并返回当前可见的悬停 Markdown。
+fn caret_hover(host: &MockHost, line: u32, column: u32) -> String {
+    let decorations = host.styled_decorations();
+    let items = &decorations[&(INLINE_BLAME_SET_ID.into(), CARET_PATH.into())];
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].range.start, Position::new(line, column));
+    assert_eq!(items[0].range.end, items[0].range.start);
+    items[0].markdown_hover.clone().unwrap()
+}
+
+#[test]
+fn caret_batch_uses_only_the_latest_settle_state() {
+    let (host, mut plugin) = open_caret_fixture();
+    let ctx = host.invocation();
+    plugin.handle_events(&[caret_event(0, true), caret_event(1, false)], &ctx);
+    let fast = caret_hover(&host, 1, 3);
+    assert!(fast.contains("[#42](https://github.com/example/one/issues/42)"));
+    assert!(!fast.contains("Details") && !fast.contains("bob@example.com"));
+    assert!(host.status_items()[STATUS_BAR_BLAME_ID].text.contains("Alice"));
+
+    plugin.handle_events(
+        &[
+            caret_event(2, false),
+            caret_event(1, false),
+            caret_event(2, true),
+        ],
+        &ctx,
+    );
+    let detailed = caret_hover(&host, 2, 5);
+    assert!(detailed.contains("Bob <bob@example.com>"));
+    assert!(detailed.contains("Details [#91](https://github.com/example/one/issues/91)"));
+    assert!(
+        host.status_items()[STATUS_BAR_BLAME_ID]
+            .text
+            .contains("Bob")
+    );
+    plugin.handle_events(&[caret_event(1, false)], &ctx);
+    assert_eq!(caret_hover(&host, 1, 3), detailed);
+}
+
+#[test]
+fn hidden_caret_keeps_status_without_preloading_hover() {
+    let (host, mut plugin) = open_caret_fixture();
+    let ctx = host.invocation();
+    plugin
+        .run_command("set-inline-blame-mode", &ctx, Some("off"))
+        .unwrap();
+    plugin.handle_events(&[caret_event(1, false)], &ctx);
+    plugin.handle_events(&[caret_event(1, true)], &ctx);
+    assert!(host.styled_decorations().is_empty());
+    assert!(
+        host.status_items()[STATUS_BAR_BLAME_ID]
+            .text
+            .contains("Bob")
+    );
+    assert!(
+        host.status_menu(STATUS_BAR_BLAME_ID)
+            .iter()
+            .any(|entry| matches!(
+                entry, StatusMenuEntry::Action { command, .. } if command == "copy-line-commit-hash"
+            ))
+    );
+
+    // 日志只应在重新显示并停稳后读取，隐藏期间的旧正文不能占用首次加载机会。
+    set_caret_history(&host, "After showing #52");
+    plugin
+        .run_command("set-inline-blame-mode", &ctx, Some("current-line"))
+        .unwrap();
+    plugin.handle_events(&[caret_event(1, false)], &ctx);
+    assert!(!caret_hover(&host, 1, 3).contains("Details"));
+    plugin.handle_events(&[caret_event(1, true)], &ctx);
+    assert!(caret_hover(&host, 1, 3).contains("After showing [#52]"));
+}
+
+#[test]
+fn hidden_caret_tracks_edits_before_inline_is_restored() {
+    let (host, mut plugin) = open_caret_fixture();
+    let ctx = host.invocation();
+    plugin.handle_events(&[caret_event(2, true)], &ctx);
+    assert!(caret_hover(&host, 2, 5).contains("Details"));
+    plugin
+        .run_command("set-inline-blame-mode", &ctx, Some("off"))
+        .unwrap();
+
+    host.type_in_editor("!");
+    host.set_vcs_reads(
+        vec![],
+        CARET_PATH,
+        vec![BlameLine {
+            line: 2,
+            commit: "000000000000".into(),
+            author: "You".into(),
+            date: 0,
+            summary: String::new(),
+        }],
+        None,
+    );
+    plugin.handle_events(&[caret_event(2, true)], &ctx);
+    assert!(host.styled_decorations().is_empty());
+    assert!(
+        !host
+            .status_menu(STATUS_BAR_BLAME_ID)
+            .iter()
+            .any(|entry| matches!(
+                entry, StatusMenuEntry::Action { command, .. } if command == "copy-line-commit-hash"
+            ))
+    );
+
+    plugin
+        .run_command("set-inline-blame-mode", &ctx, Some("current-line"))
+        .unwrap();
+    plugin.handle_events(&[caret_event(2, false)], &ctx);
+    let hover = caret_hover(&host, 2, 6);
+    assert!(hover.contains("Not Committed Yet") && !hover.contains("Details"));
+}
+
+#[test]
+fn blank_line_skips_log_and_visible_line_loads_the_latest_body() {
+    let (host, mut plugin) = open_caret_fixture();
+    let ctx = host.invocation();
+    host.set_setting("inlineBlameHideOnBlankLine", "true");
+    host.open_editor(CARET_PATH, "rust", "one\n  \nthree", &[(1, 0, 1, 0)]);
+    plugin.handle_events(
+        &[Event::Other {
+            kind: "settings-changed".into(),
+            data: r#"["inlineBlameHideOnBlankLine"]"#.into(),
+        }],
+        &ctx,
+    );
+    plugin.handle_events(&[caret_event(1, true)], &ctx);
+    assert!(host.styled_decorations().is_empty());
+    assert!(
+        host.status_items()[STATUS_BAR_BLAME_ID]
+            .text
+            .contains("Bob")
+    );
+
+    set_caret_history(&host, "Visible #83");
+    plugin.handle_events(&[caret_event(2, false)], &ctx);
+    assert!(!caret_hover(&host, 2, 5).contains("Details"));
+    plugin.handle_events(&[caret_event(2, true)], &ctx);
+    assert!(caret_hover(&host, 2, 5).contains("Visible [#83]"));
+}
+
+#[test]
+fn caret_switching_files_at_the_same_line_preserves_each_files_hover() {
+    let (host, mut plugin) = open_caret_fixture();
+    let ctx = host.invocation();
+    plugin.handle_events(&[caret_event(1, true)], &ctx);
+    let detailed = caret_hover(&host, 1, 3);
+    assert!(detailed.contains("Details [#91]"));
+
+    // 同一提交在另一文件里尚未加载正文。首次显示必须使用该文件的摘要和 UTF-16 列。
+    let other = "/project/src/other.rs";
+    host.set_vcs_reads(
+        vec![],
+        other,
+        vec![BlameLine {
+            line: 1,
+            commit: "bbbbbbbb1234".into(),
+            author: "Bob".into(),
+            date: 1_700_000_000,
+            summary: "fix: #42".into(),
+        }],
+        None,
+    );
+    host.open_editor(other, "rust", "one\nsecond", &[(1, 0, 1, 0)]);
+    plugin.handle_events(&[Event::FileOpened(other.into())], &ctx);
+    let decorations = host.styled_decorations();
+    let second = &decorations[&(INLINE_BLAME_SET_ID.into(), other.into())][0];
+    assert_eq!(second.range.start, Position::new(1, 6));
+    let summary = second.markdown_hover.as_ref().unwrap();
+    assert!(summary.contains("[#42]") && !summary.contains("Details"));
+
+    host.open_editor(CARET_PATH, "rust", "one\n二🚀\nthree", &[(1, 0, 1, 0)]);
+    plugin.handle_events(&[Event::EditorFocused(Some(CARET_PATH.into()))], &ctx);
+    assert_eq!(caret_hover(&host, 1, 3), detailed);
+    set_caret_history(&host, "Saved #71");
+    plugin.handle_events(
+        &[Event::FileSaved(CARET_PATH.into()), caret_event(1, true)],
+        &ctx,
+    );
+    assert!(caret_hover(&host, 1, 3).contains("Saved [#71]"));
+}
+
+#[test]
+fn caret_hover_uses_details_loaded_by_preview_without_moving_again() {
+    let (host, mut plugin) = open_caret_fixture();
+    host.set_vcs_repositories(vec![RepositoryInfo {
+        root: "/project".into(),
+        relative_path: "src/caret.rs".into(),
+        branch: Some("main".into()),
+        commit: None,
+        upstream: None,
+        ahead: 0,
+        remotes: vec![("origin".into(), "git@github.com:example/one.git".into())],
+    }]);
+    host.open_editor(CARET_PATH, "rust", "one\n二🚀\nthree", &[(1, 0, 1, 0)]);
+    let ctx = host.invocation();
+    plugin.handle_events(&[caret_event(1, false)], &ctx);
+    assert!(!caret_hover(&host, 1, 3).contains("Details"));
+
+    // 光标停稳前预览已取回提交正文，停稳时要补全同一行的悬停卡，无需再读日志。
+    plugin
+        .run_command("open-commit-in-remote", &ctx, None)
+        .unwrap();
+    assert_eq!(last_preview_payload(&host)["commit"]["body"], "Details #91");
+    set_caret_history(&host, "Unexpected second fetch");
+    plugin.handle_events(&[caret_event(1, true)], &ctx);
+    assert!(caret_hover(&host, 1, 3).contains("Details [#91]"));
+}
+
+#[test]
+fn caret_hover_refreshes_after_document_settings_and_remote_changes() {
+    let (host, mut plugin) = open_caret_fixture();
+    let ctx = host.invocation();
+    plugin.handle_events(&[caret_event(2, true)], &ctx);
+    assert!(caret_hover(&host, 2, 5).contains("Details [#91]"));
+
+    host.type_in_editor("🚀");
+    set_caret_history(&host, "Updated #99");
+    plugin.handle_events(&[caret_event(2, true)], &ctx);
+    let edited = caret_hover(&host, 2, 7);
+    assert!(edited.contains("Updated [#99]") && !edited.contains("Details"));
+
+    host.set_setting(
+        "issueRules",
+        r##"[{"pattern":"#(42)","urlTemplate":"https://tickets.example.com/$1"}]"##,
+    );
+    host.set_setting("inlineBlameShowSubject", "false");
+    plugin.handle_events(
+        &[Event::Other {
+            kind: "settings-changed".into(),
+            data: r#"["issueRules","inlineBlameShowSubject"]"#.into(),
+        }],
+        &ctx,
+    );
+    plugin.handle_events(&[caret_event(1, true)], &ctx);
+    let custom = caret_hover(&host, 1, 3);
+    assert!(custom.contains("[#42](https://tickets.example.com/42)"));
+    assert!(custom.contains("[#99](https://github.com/example/one/issues/99)"));
+    let decos = host.styled_decorations();
+    let current = &decos[&(INLINE_BLAME_SET_ID.into(), CARET_PATH.into())][0];
+    assert!(!current.after.as_ref().unwrap().contains("fix:"));
+
+    host.set_vcs_remotes(&[("origin", "git@gitlab.com:example/two.git")]);
+    plugin.handle_events(
+        &[Event::VcsChanged("/project".into()), caret_event(1, true)],
+        &ctx,
+    );
+    let changed = caret_hover(&host, 1, 3);
+    assert!(changed.contains("[#99](https://gitlab.com/example/two/-/issues/99)"));
+    assert!(!changed.contains("github.com"));
+}
+
 #[test]
 fn supports_zero_latency_prepopulated_modes_and_lazy_hover_details() {
     let host = MockHost::install().with_capabilities(&[

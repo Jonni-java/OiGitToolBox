@@ -23,8 +23,8 @@ Inspecting commit history and managing daily Git tasks often requires switching 
 ### 2.1 Inline Blame, Markdown Hover & Code Vision
 
 - **Three display modes (persisted & switchable from the bottom bar)**:
-  - `commit-blocks` (**0ms block headers**): Pre-renders the first line of each consecutive commit block when a file opens — **0ms** latency when moving across lines.
-  - `all-lines` (**0ms all lines**): Pre-renders blame on every non-blank line on open.
+  - `commit-blocks` shows the first line of each consecutive commit block when you open a file.
+  - `all-lines` shows blame on each non-blank line when you open a file.
   - `current-line` (**Active line only**): Follows only the active caret line for a minimal editor look.
   - One click in the bottom menu can also turn inline annotations **Off** while keeping the Status Bar blame widget active.
 - **Formatting & appearance**: Configurable author style (Full / First / Last / Initials), date format (Relative / ISO / Datetime / Hidden), commit subject toggle, blank-line hiding, large-file threshold guard, and custom hex foreground/background colors (`#rrggbb` / `#rrggbbaa`).
@@ -118,7 +118,7 @@ Open **Settings › Plugins › OiGitToolBox** (supports **Global** and **This p
 ## 6. Known Limitations
 
 - OpenIDEA only — not for JetBrains IDEA.
-- In `current-line` mode, OpenIDEA's host event pipeline applies built-in caret throttling (`~120–370ms`). Switch to **`Commit Blocks (0ms)`** or **`All Lines (0ms)`** from the bottom `line-blame` menu for instant 0ms movement.
+- In `current-line` mode, host event scheduling and rendering can delay the annotation by several hundred milliseconds. In the other two modes, `0ms` in the menu means moving the caret reuses annotations drawn when the file opened.
 - Files exceeding the line threshold (default `5000`) skip inline blame rendering; pre-populated rendering is capped at `10,000` decorations per file.
 - Open **Settings › Plugins › OiGitToolBox** to configure the plugin. The status bar has no settings shortcut.
 
@@ -127,7 +127,7 @@ Open **Settings › Plugins › OiGitToolBox** (supports **Global** and **This p
 | Symptom | What to do |
 |---|---|
 | Not visible in marketplace | Confirm IDE supports API `^1.19` (`v0.1.56+`); click **Rescan Plugins** in the Plugins gear menu |
-| Slight delay when moving lines | Expected in `current-line` due to host caret throttling — pick **Blocks 0ms** or **All Lines 0ms** from the bottom `line-blame` menu |
+| Delay when moving the caret | Choose **Commit Blocks** or **All Lines** in the `line-blame` menu to see annotations before moving the caret |
 | Branch/tag action asks for permission | Grant `process:git` (and `vcs.write` for Auto Fetch) in **Settings › Plugins › OiGitToolBox** |
 | Clipboard URL navigation misses file | Verify the remote URL host/path matches a remote configured in the open repository |
 | Local updates not picked up | Re-select the folder with **Install Plugin from Disk…**, or run **Reload Plugins** if linked |

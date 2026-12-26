@@ -1,5 +1,7 @@
 //! OiGitToolBox: OpenIDEA 的 Git 效率增强插件（对标 IDEA GitToolBox 全量功能）。
 
+use std::sync::Arc;
+
 use openidea_plugin::commit::{CommitChecks, CommitProblem};
 use openidea_plugin::inlay_hints::{Document as InlayDocument, InlayHint, InlayHints};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
@@ -34,8 +36,7 @@ pub struct OiGitToolBox {
     pr_tracker: PrTracker,
     preview: preview::PreviewState,
     last_line_blame: Option<BlameLine>,
-    cached_config: Option<Config>,
-    cached_zh: Option<bool>,
+    cached_config: Option<(Arc<Config>, bool)>,
 }
 
 #[derive(Deserialize)]
@@ -47,21 +48,25 @@ struct CaretMovedPayload {
 }
 
 impl OiGitToolBox {
-    fn get_config(&mut self) -> (Config, bool) {
-        if self.cached_config.is_none() {
-            return self.reload_config();
-        }
-        let cfg = self.cached_config.clone().unwrap_or_default();
-        let zh = *self.cached_zh.get_or_insert_with(is_zh_locale);
-        (cfg, zh)
+    /// 返回当前配置和语言的共享快照，避免每批光标事件都复制规则、映射及其他字符串。
+    fn get_config(&mut self) -> (Arc<Config>, bool) {
+        self.cached_config
+            .clone()
+            .unwrap_or_else(|| self.reload_config())
     }
 
-    fn reload_config(&mut self) -> (Config, bool) {
-        let cfg = Config::load();
+    /// 重新读取宿主配置并返回新快照。普通命令刷新配置时复用未变化的 Issue 规则。
+    fn reload_config(&mut self) -> (Arc<Config>, bool) {
+        let cfg = Arc::new(Config::load());
         let zh = is_zh_locale();
-        self.blame_cache.set_issue_rules(&cfg.issue_rules);
-        self.cached_config = Some(cfg.clone());
-        self.cached_zh = Some(zh);
+        if self
+            .cached_config
+            .as_ref()
+            .is_none_or(|(old, _)| old.issue_rules != cfg.issue_rules)
+        {
+            self.blame_cache.set_issue_rules(&cfg.issue_rules);
+        }
+        self.cached_config = Some((Arc::clone(&cfg), zh));
         (cfg, zh)
     }
 
@@ -481,27 +486,21 @@ impl Plugin for OiGitToolBox {
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
         let (mut cfg, mut zh) = self.get_config();
-        let mut pending_caret: Option<(String, u32, bool)> = None;
+        let mut pending_caret: Option<CaretMovedPayload> = None;
 
         for event in events {
-            match event {
-                Event::Other { kind, data } if kind == EventKind::CaretMoved.name() => {
-                    if let Ok(payload) = serde_json::from_str::<CaretMovedPayload>(data) {
-                        let settled = match &pending_caret {
-                            Some((prev_path, _, prev_settled)) if prev_path == &payload.path => {
-                                *prev_settled || payload.settled
-                            }
-                            _ => payload.settled,
-                        };
-                        pending_caret = Some((payload.path, payload.line, settled));
-                    }
-                    continue;
+            if let Event::Other { kind, data } = event
+                && kind == EventKind::CaretMoved.name()
+            {
+                // 停稳只对最后一次位置有效。沿用旧行的 settled 会在快速切行时同步加载提交日志。
+                if let Ok(payload) = serde_json::from_str(data) {
+                    pending_caret = Some(payload);
                 }
-                _ => {
-                    if let Some((path, line, settled)) = pending_caret.take() {
-                        self.handle_caret_moved(ctx, &path, line, settled, &cfg, zh);
-                    }
-                }
+                continue;
+            }
+            // 文件、设置等事件可能改变后续缓存，不能跨过它们合并光标事件。
+            if let Some(caret) = pending_caret.take() {
+                self.handle_caret_moved(ctx, &caret.path, caret.line, caret.settled, &cfg, zh);
             }
 
             match event {
@@ -548,8 +547,8 @@ impl Plugin for OiGitToolBox {
             }
         }
 
-        if let Some((path, line, settled)) = pending_caret {
-            self.handle_caret_moved(ctx, &path, line, settled, &cfg, zh);
+        if let Some(caret) = pending_caret {
+            self.handle_caret_moved(ctx, &caret.path, caret.line, caret.settled, &cfg, zh);
         }
     }
 }

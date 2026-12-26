@@ -25,8 +25,8 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 ### 2.1 行级 Inline Blame、Hover 详情与 Code Vision
 
 - **三种行尾显示模式（支持状态栏直选切换并持久化）**：
-  - `commit-blocks`（**提交块首行 0ms**）：打开文件时一次性铺好每段连续 Commit 的首行，光标切换行真正 **0ms 零延迟**。
-  - `all-lines`（**全行预铺 0ms**）：打开文件时铺满全部非空行，切行零延迟。
+  - `commit-blocks` 在打开文件时预先显示每段连续提交的首行记录。
+  - `all-lines` 在打开文件时预先显示每个非空行的记录。
   - `current-line`（**仅当前行**）：仅跟随光标所在行展示，保持页面清爽。
   - 支持从底部状态栏一键 **关闭行尾 Blame**（仅隐藏行内注释，保留状态栏速览）。
 - **个性化格式与配色**：支持作者格式（全名 / 仅名 / 仅姓 / 首字母缩写）、时间格式（相对时间 / ISO 日期 / 完整时间 / 隐藏）、摘要开关、空白行隐藏、超大文件行数阈值保护以及自定义前景色/背景色（`#rrggbb` / `#rrggbbaa`）。
@@ -127,7 +127,7 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 ## 六、已知限制
 
 - 仅适用于 OpenIDEA，不能用于 JetBrains IDEA。
-- `current-line` 单行跟随模式下，OpenIDEA 宿主事件管线存在内置节流窗口（约 `120–370ms`）；如需光标切行 **0ms 无感响应**，请在底部状态栏菜单选择 **`提交块首行`（`commit-blocks`）** 或 **`全行预铺`（`all-lines`）**。
+- `current-line` 随光标切换，行尾显示受宿主事件调度和绘制影响，可能滞后数百毫秒。预铺模式在文件打开时生成记录，菜单中的 `0ms` 表示切行无需重新生成已显示的记录。
 - 超过配置阈值（默认 5,000 行）的大文件会自动跳过行尾 Inline Blame 渲染，避免大文件卡顿；单个预铺文件装饰上限为 10,000 条。
 - 请从 **Settings › Plugins › OiGitToolBox** 进入设置页。底部状态栏暂未提供设置入口。
 
@@ -136,7 +136,7 @@ OiGitToolBox 把这些高频 Git 能力原生整合进 OpenIDEA 编辑器、Proj
 | 现象 | 处理方式 |
 |---|---|
 | 市场里搜不到 | 确认 IDE 满足 `^1.19`（`v0.1.56+`）；市场索引存在同步延迟，可在 Plugins 齿轮菜单点 **Rescan Plugins** |
-| 单行 Blame 跟随有轻微延迟 | 这是 OpenIDEA 宿主 `caret-moved` 节流所致；点击底部 `line-blame` 切换到 **提交块首行 0ms** 或 **全行预铺 0ms** 即可零延迟 |
+| 单行 Blame 跟随有延迟 | 在底部 `line-blame` 菜单选择 **提交块首行** 或 **全行预铺**，可在切行前看到相应记录 |
 | 切分支/删分支/推标签提示缺少权限 | 在 **Settings › Plugins › OiGitToolBox** 的权限页按需开启 `process:git`（及 Fetch 所需的 `vcs.write`） |
 | 剪贴板链接跳转提示未命中本地文件 | 确认链接对应的远程仓库地址与本地当前项目配置的 Remote 匹配，或检查路径是否在当前打开项目内 |
 | 更新本地目录包后没生效 | `Install Plugin from Disk…` 安装的包需要重新选目录覆盖安装；link 开发方式执行 Find Action 的 **Reload Plugins** |
